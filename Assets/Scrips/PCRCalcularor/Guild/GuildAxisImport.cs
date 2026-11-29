@@ -1,4 +1,4 @@
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+#if UNITY_EDITOR_WIN || UNITY_EDITOR_OSX || (!UNITY_EDITOR && (UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX))
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -24,8 +24,10 @@ namespace PCRCaculator.Guild
             var item = Instantiate(excel, excel.transform.parent, false);
             item.name = "导入图文轴";
             item.transform.SetSiblingIndex(excel.transform.GetSiblingIndex() + 1);
-            item.GetComponent<RectTransform>().SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 38);
             foreach (var t in item.GetComponentsInChildren<Text>(true)) t.text = item.name;
+            var colors = item.colors;
+            colors.selectedColor = colors.highlightedColor;
+            item.colors = colors;
             item.onClick = new Button.ButtonClickedEvent();
             item.onClick.AddListener(() => ShowAxisDialog(canvas));
         }
@@ -112,28 +114,28 @@ namespace PCRCaculator.Guild
             slot.text = (SettingData.currentPlayerGroupNum + 1).ToString();
             var status = Label("已有队伍直接替换；未写月份时使用当前会战。", panel, 16, .037f,.017f,.963f,.11f);
             bool reading = false;
-            async void ReadImage(bool clipboard)
+            async void ChooseImage()
             {
                 if (reading) return;
                 try
                 {
-                    string path = null;
-                    if (!clipboard)
-                    {
-                        var files = StandaloneFileBrowser.OpenFilePanel("选择会战轴图", "", new[] { new ExtensionFilter("轴图", "png", "jpg", "jpeg") }, false);
-                        if (files.Length == 0) return;
-                        path = files[0];
-                    }
+                    var filters = new[] { new ExtensionFilter("轴图", "png", "jpg", "jpeg") };
+#if UNITY_EDITOR
+                    var files = new StandaloneFileBrowserEditor().OpenFilePanel("选择会战轴图", "", filters, false);
+#else
+                    var files = StandaloneFileBrowser.OpenFilePanel("选择会战轴图", "", filters, false);
+#endif
+                    var path = files.FirstOrDefault();
+                    if (string.IsNullOrEmpty(path)) return;
                     reading = true; status.text = "正在使用本机中文 OCR 识别…";
-                    var text = clipboard ? await GuildAxisImage.RecognizeClipboardAsync(lifetime.Token) : await GuildAxisImage.RecognizeFileAsync(path, lifetime.Token);
+                    var text = await GuildAxisImage.RecognizeFileAsync(path, lifetime.Token);
                     if (overlay != null) { input.ShowDocument(text); status.text = text.Contains("【请核对") || text.Contains("【缺少") ? "请对照原图修正标记行后确定；目标队伍尚未改动。" : "识别完成，可直接确定；也可在这里修正文字。"; }
                 }
                 catch (Exception e) { if (overlay != null) status.text = e.Message; }
                 finally { reading = false; }
             }
             void Close() { lifetime.Cancel(); Destroy(overlay); }
-            ButtonAt(secondary,"选图片",.640f,.846f,.786f,.927f,() => ReadImage(false));
-            ButtonAt(secondary,"粘贴图片",.799f,.846f,.964f,.927f,() => ReadImage(true));
+            ButtonAt(secondary,"选择图片",.800f,.846f,.965f,.927f,ChooseImage);
             ButtonAt(secondary,"取消",.620f,.117f,.778f,.202f,Close);
             ButtonAt(primary,"确定",.800f,.117f,.965f,.202f,() =>
             {
@@ -149,7 +151,7 @@ namespace PCRCaculator.Guild
         {
             var app = MainManager.Instance;
             var current = SettingData.GetCurrentPlayerGroup();
-            var e = GuildAxisText.GetEncounter(text);
+            var e = GuildAxisText.ReadSource(text);
             int month = e.month > 0 ? e.month : current.currentGuildMonth;
             if (e.month > 0 && month != current.currentGuildMonth && e.boss == 0) throw new FormatException("更换会战月份时请指明阶段和 BOSS，例如 D2。");
             int enemyId = current.selectedEnemyIDs?.FirstOrDefault() ?? 0;
@@ -187,7 +189,7 @@ namespace PCRCaculator.Guild
                      (app.SkillNameAndDescribe_cn.TryGetValue(n, out var cn) && cn.Length > 0 && Clean(cn[0]) == Clean(hint)))).Distinct().ToArray();
                 return ids.Length == 1 ? ids[0] : 0;
             }
-            var parsed = GuildAxisText.Parse(text, names, id => app.UnitRarityDic[id].detailData.searchAreaWidth, bossNames, Skill);
+            var parsed = GuildAxisText.Parse(e, names, id => app.UnitRarityDic[id].detailData.searchAreaWidth, bossNames, Skill);
             var group = JsonConvert.DeserializeObject<GuildPlayerGroupData>(JsonConvert.SerializeObject(current));
             group.playerData = new AddedPlayerData { playerName = (e.boss == 0 ? "图文轴" : $"{(char)('A'+e.phase-1)}{e.boss}") + " · " + string.Join("/",parsed.units.Select(app.GetUnitNickName)) };
             if (!string.IsNullOrWhiteSpace(parsed.title)) group.playerData.playerName = parsed.title.Substring(0, Math.Min(parsed.title.Length,80));

@@ -72,6 +72,7 @@ namespace Elements.Battle
         }
 
         public List<(int, eSetStatus[])> setStatus = new List<(int, eSetStatus[])>();
+        internal readonly List<(int frame, int realFrame, int ready, int idle, int fired)> switchSamples = new List<(int, int, int, int, int)>();
         
         /*[SerializeField]
         private UITexture stageBgTex;
@@ -1021,7 +1022,7 @@ namespace Elements.Battle
                     return;
                 }
             }
-            ImportedAxis?.Clock(AxisSecond);
+            ImportedAxis?.Clock(AxisSecond, FrameCount + 1);
             ++FrameCount;
             if (BattleLeftTime <= 0.0 && battleResult != eBattleResult.WIN)
             {
@@ -4808,6 +4809,7 @@ namespace Elements.Battle
             }
             battleEffectDict.Clear();
             setStatus.Clear();
+            switchSamples.Clear();
             GuildCalculator.Instance.dmglist.Clear();
             GuildCalculator.Instance.bossValues.Clear();
             CurrentCutinUnit = null;

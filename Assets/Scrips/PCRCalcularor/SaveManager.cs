@@ -11,14 +11,15 @@ namespace PCRCaculator
     {
         private static Dictionary<string, string> objDict;
 
+        private static string desktopPath => MainManager.GetSaveDataPath() + "/../../存档.json";
         private static string path
         {
             get
             {
-#if PLATFORM_ANDROID
+#if PLATFORM_ANDROID || (UNITY_STANDALONE_OSX && !UNITY_EDITOR)
                 return Application.persistentDataPath + "/存档.json";
 #else
-                return MainManager.GetSaveDataPath() + "/../../存档.json";
+                return desktopPath;
 #endif
             }
         }
@@ -27,8 +28,13 @@ namespace PCRCaculator
         {
             try
             {
+                string source = path;
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+                // The signed app bundle is read-only; use its save only if there is no per-user save.
+                if (!File.Exists(source)) source = desktopPath;
+#endif
                 objDict = JsonConvert.DeserializeObject<Dictionary<string, string>>(
-                    File.ReadAllText(path));
+                    File.ReadAllText(source));
             }
             catch (Exception e)
             {

@@ -9,6 +9,8 @@ namespace PCRCaculator.Guild
     // Slot numbers in the executable plan follow the game's formation, not the order of OCR tokens.
     internal static class GuildAxisText
     {
+        internal const int MaxSourceLength = 5000;
+
         internal sealed class NameIndex
         {
             internal readonly Dictionary<string,int> ids = new Dictionary<string,int>();
@@ -39,11 +41,35 @@ namespace PCRCaculator.Guild
         private static readonly Regex Encounter = new Regex(@"(?:^|均伤|boss:|会战:)([a-e])([1-5])(?!\d)");
         private static readonly Regex Switches = new Regex(@"^(?:set[:=]?)?([ox〇○0。]{5})?(?:[|,;]?(开|关)(?:auto|自动))?$");
 
-        internal static (int phase, int boss, int month) GetEncounter(string source)
+        internal static (int phase, int boss, int month, string[] lines) ReadSource(string source)
         {
-            if (string.IsNullOrWhiteSpace(source) || source.Length > 120000) throw new FormatException("请提供一份完整的操作轴文字（不超过 12 万字）。");
+            if (string.IsNullOrWhiteSpace(source) || source.Length > MaxSourceLength) throw new FormatException($"请提供一份完整的操作轴文字（不超过 {MaxSourceLength} 个字符）。");
+            string document = source.Replace("\r\n", "\n").Replace('\r', '\n');
+            string[] lines = document.Split('\n');
+            int table = Array.FindIndex(lines, s => s.StartsWith("帧数\t秒数\t角色\t操作", StringComparison.Ordinal));
+            if (table >= 3 && table + 1 < lines.Length && Regex.IsMatch(lines[table + 1], @"^0?\t开局\t"))
+            {
+                // Excel quotes multiline cells (notably role mastery); notes and RNG columns are not input.
+                var rows = Regex.Replace(document, @"(?m)(^|\t)""((?:[^""]|"""")*)""(?=\t|$)", m =>
+                    m.Groups[1].Value + m.Groups[2].Value.Replace("\"\"", "\"").Replace('\n', '\v').Replace('\t', ' '))
+                    .Split('\n').Select(s => s.Split('\t')).ToArray();
+                int header = Array.FindIndex(rows, r => r[0] == "帧数");
+                var axis = new List<string> { string.Join(" ", rows[0].Skip(1).Take(2)), "阵容：" + string.Join("、", rows[2].Skip(2).Take(5)) };
+                foreach (var r in rows.Skip(5).Take(header - 5))
+                {
+                    if (r.ElementAtOrDefault(1) == "职阶专精")
+                    {
+                        var pairs = r.Skip(2).Take(5).Select(v => v.Split('\v')).ToArray();
+                        axis.Add("职阶上\t" + string.Join("\t", pairs.Select(p => p[0])));
+                        axis.Add("职阶下\t" + string.Join("\t", pairs.Select(p => p.ElementAtOrDefault(1))));
+                    }
+                    else axis.Add(string.Join("\t", r.Skip(1).Take(6)));
+                }
+                axis.AddRange(rows.Skip(header).Select(r => string.Join("\t", r.Skip(1).Take(3))));
+                lines = axis.ToArray();
+            }
             int phase = 0, boss = 0, month = 0;
-            foreach (var raw in source.Split('\n'))
+            foreach (var raw in lines)
             {
                 var text = Key(raw);
                 var m = Encounter.Match(text);
@@ -62,7 +88,7 @@ namespace PCRCaculator.Guild
                 }
                 else if (text.StartsWith("会战号") || text.StartsWith("会战编号")) throw new FormatException("会战号应为四位数字。");
             }
-            return (phase, boss, month);
+            return (phase, boss, month, lines);
         }
 
         private static int Second(string token)
@@ -78,10 +104,13 @@ namespace PCRCaculator.Guild
         }
 
         internal static Result Parse(string source, IDictionary<string, int> names, Func<int, int> position,
-            IEnumerable<string> bossNames, Func<int, string, int> skillId = null)
+            IEnumerable<string> bossNames, Func<int, string, int> skillId = null) =>
+            Parse(ReadSource(source), names, position, bossNames, skillId);
+
+        internal static Result Parse((int phase, int boss, int month, string[] lines) source, IDictionary<string, int> names,
+            Func<int, int> position, IEnumerable<string> bossNames, Func<int, string, int> skillId = null)
         {
-            var result = new Result();
-            (result.phase, result.boss, result.month) = GetEncounter(source);
+            var result = new Result { phase = source.phase, boss = source.boss, month = source.month };
             var plan = result.plan;
             var roster = new List<int>();
             var used = new HashSet<int>();
@@ -135,9 +164,8 @@ namespace PCRCaculator.Guild
                 if (roster.Count > 0 && !new HashSet<int>(roster).SetEquals(ids)) throw Bad("检测到两套不同的阵容。");
                 roster = ids;
             }
-            string[] lines = source.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-            int heading = Array.FindIndex(lines, s => Key(s).Trim('|').StartsWith("秒数"));
-            foreach (string raw in lines)
+            int heading = Array.FindIndex(source.lines, s => Key(s).Trim('|').StartsWith("秒数"));
+            foreach (string raw in source.lines)
             {
                 line++;
                 string text = Key(raw).Trim('|');
@@ -174,6 +202,14 @@ namespace PCRCaculator.Guild
                 // Notes describing a tolerance are not a frame number to press on.
                 action = Regex.Replace(action, @"[,|;]*(?:\()?容错\d+(?:帧|f)", "");
                 action = Regex.Replace(action, @"[,|;]*(?:\(\d+f开始\))?太慢会扣\d+[-~至]\d+w蓝字$", "");
+                var timed = Regex.Match(action, @"^实帧(\d+)[:|]?(.*)$");
+                if (timed.Success)
+                {
+                    if (!int.TryParse(timed.Groups[1].Value, out int frame) || frame <= 0) throw Bad("切换实帧必须为正整数。");
+                    var state = State(timed.Groups[2].Value);
+                    plan.cues.Add(new GuildAxisCue { kind=GuildAxisCueKind.Control, trigger=GuildAxisTrigger.RealFrame, line=line, realFrame=frame, remainingSecond=sec, afterMask=state.mask, afterAuto=state.auto });
+                    continue;
+                }
                 if (Switches.IsMatch(action))
                 {
                     var state=State(action);
@@ -262,6 +298,8 @@ namespace PCRCaculator.Guild
                     plan.cues.Add(new GuildAxisCue { kind = auto ? GuildAxisCueKind.Auto : GuildAxisCueKind.Repeat, line = line, slot = id, remainingSecond = refSec });
                 }
             }
+            if (opening && ended && plan.cues.Count == 0)
+                plan.cues.Add(new GuildAxisCue { kind=GuildAxisCueKind.Control, afterMask=plan.openingMask });
             if (plan.cues.Count == 0) throw new FormatException("没有可执行的操作行。");
             if (opening && plan.cues.Any(c => c.kind == GuildAxisCueKind.Observe))
                 foreach (var c in plan.cues.Where(c => c.kind == GuildAxisCueKind.Repeat && plainRows.Contains(c.line))) c.kind = GuildAxisCueKind.Observe;

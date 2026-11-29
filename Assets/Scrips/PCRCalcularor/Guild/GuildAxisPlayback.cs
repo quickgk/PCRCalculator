@@ -14,7 +14,7 @@ namespace PCRCaculator.Guild
         public string Error { get; private set; }
         public int CompletedCues => index;
         private GuildAxisCue Current => Error == null && index < plan.cues.Count ? plan.cues[index] : null;
-        private static bool IsEvent(GuildAxisCue c) => c.trigger != GuildAxisTrigger.Immediate && c.trigger != GuildAxisTrigger.RemainingSecond;
+        internal static bool IsEvent(GuildAxisCue c) => c.trigger != GuildAxisTrigger.Immediate && c.trigger != GuildAxisTrigger.RemainingSecond && c.trigger != GuildAxisTrigger.RealFrame;
 
         public static string Validate(GuildAxisPlan plan, int playerCount = 5)
         {
@@ -33,6 +33,7 @@ namespace PCRCaculator.Guild
                 if (c.remainingSecond < -1 || c.remainingSecond > 90 || c.afterAuto < -1 || c.afterAuto > 1 || c.afterMask != -1 && !ValidMask(c.afterMask) || !ValidMask(c.afterOnceMask)) return Bad("时间或开关参数无效。");
                 if (c.deferredMask != -1 && (!ValidMask(c.deferredMask) || c.afterOnceMask == 0 || (c.afterOnceMask & (c.afterOnceMask-1)) != 0)) return Bad("延后 SET 必须绑定一个明确的角色。");
                 if ((c.kind == GuildAxisCueKind.Boss || c.kind == GuildAxisCueKind.Observe) && c.trigger != GuildAxisTrigger.Immediate) return Bad("观察行需要真实 UB。");
+                if (c.trigger == GuildAxisTrigger.RealFrame && (c.kind != GuildAxisCueKind.Control || c.realFrame <= 0)) return Bad("实帧只可触发明确开关操作。");
                 if (c.trigger == GuildAxisTrigger.RemainingSecond && (c.kind != GuildAxisCueKind.Control || c.remainingSecond < 0)) return Bad("倒计时只可触发明确开关操作。");
                 if (IsEvent(c) ? c.triggerSlot < -1 || c.triggerSlot >= playerCount : c.triggerSlot != -1) return Bad("条件的目标无效。");
                 if (c.deadlineNormalSlot < -1 || c.deadlineNormalSlot >= playerCount || c.deadlineNormalSlot >= 0 && (!IsEvent(c) || !player)) return Bad("普攻命中的截止条件无效。");
@@ -89,11 +90,17 @@ namespace PCRCaculator.Guild
             if (c.kind == GuildAxisCueKind.Auto && (index+1 == plan.cues.Count || plan.cues[index+1].kind != GuildAxisCueKind.Auto)) auto = false;
             Apply(c); index++; Enter(); Publish();
         }
-        public void Clock(int second)
+        public void Clock(int second, int realFrame = -1)
         {
             while (Current != null)
             {
                 var c = Current;
+                if (c.trigger == GuildAxisTrigger.RealFrame)
+                {
+                    if (realFrame < c.realFrame) return;
+                    if (realFrame > c.realFrame) { Fail("已错过标注的切换实帧"); return; }
+                    Advance(); continue;
+                }
                 bool window = c.remainingSecond >= 0 && (c.kind == GuildAxisCueKind.Observe || c.kind == GuildAxisCueKind.Boss || c.trigger != GuildAxisTrigger.Immediate);
                 if (window && second < c.remainingSecond && (!armed || !IsEvent(c))) { Fail($"{c.remainingSecond} 秒未出现标注的事件"); return; }
                 if (c.trigger != GuildAxisTrigger.RemainingSecond || c.remainingSecond != second) return;

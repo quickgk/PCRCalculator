@@ -1,0 +1,62 @@
+// /usr/bin/osascript -l JavaScript GuildAxisVision.jxa
+ObjC.import('Cocoa');
+ObjC.import('ImageIO');
+ObjC.import('Vision');
+
+function run() {
+    const path = $.NSProcessInfo.processInfo.environment.objectForKey('GUILD_AXIS_IMAGE');
+    const url = $.NSURL.fileURLWithPath(path);
+    const source = $.CGImageSourceCreateWithURL(url, null);
+    if (!source || !$.CGImageSourceGetCount(source)) throw Error('无法读取图片。');
+    const type = ObjC.unwrap($.CGImageSourceGetType(source));
+    if (type !== 'public.png' && type !== 'public.jpeg') throw Error('请选择 PNG 或 JPEG 图片。');
+    const properties = $.NSDictionary.dictionaryWithDictionary($.CGImageSourceCopyPropertiesAtIndex(source, 0, null));
+    const width = Number(ObjC.unwrap(properties.objectForKey('PixelWidth')));
+    const height = Number(ObjC.unwrap(properties.objectForKey('PixelHeight')));
+    const exif = properties.objectForKey('Orientation');
+    const orientation = !exif || exif.isNil() ? 1 : exif.integerValue;
+    if (!(width >= 8 && height >= 8 && width * height <= 24000000)) throw Error('图片尺寸异常或过大，请裁剪到文字区域。');
+    const w = orientation >= 5 ? height : width, h = orientation >= 5 ? width : height;
+
+    const req = $.VNRecognizeTextRequest.alloc.init;
+    req.revision = $.VNRecognizeTextRequest.currentRevision;
+    req.recognitionLevel = 0; // VNRequestTextRecognitionLevelAccurate; Chinese recognition needs the accurate path.
+    req.recognitionLanguages = $(['zh-Hans', 'en-US']);
+    req.usesLanguageCorrection = false;
+    req.minimumTextHeight = 0;
+    const handler = $.VNImageRequestHandler.alloc.initWithURLOrientationOptions(url, orientation, $({}));
+    const error = $(); // Boxed NSError out parameter (also valid when Vision supplies no error).
+    if (!handler.performRequestsError($([req]), error))
+        throw Error(error.isNil() ? '系统中文识别未能完成。' : ObjC.unwrap(error.localizedDescription));
+
+    const words = [], results = req.results;
+    if (!results || results.isNil() || !results.count) throw Error('图片中未识别到文字。');
+    for (let i = 0; i < results.count; ++i) {
+        const observation = results.objectAtIndex(i), candidates = observation.topCandidates(1);
+        if (!candidates.count) continue;
+        const candidate = candidates.objectAtIndex(0), text = ObjC.unwrap(candidate.string);
+        if (!text.trim()) continue;
+        const line = observation.boundingBox;
+        function word(s, box) {
+            return {Text:s, X:box.origin.x*w, Right:(box.origin.x+box.size.width)*w,
+                Y:(1-line.origin.y-line.size.height/2)*h, H:line.size.height*h, Uncertain:candidate.confidence < 0.60};
+        }
+        // Vision sometimes returns several table cells as a single observation. Use the real word boxes,
+        // not evenly spaced character estimates, to distinguish the clock column from the action column.
+        const tokens = /秒数|时间/.test(text) && /角色|操作|说明/.test(text)
+            ? /秒数|时间|角色|操作|说明|\S+/g
+            : /^(?:[0-9０-９][:：][0-9０-９]{2}|[0-9０-９]{1,3}|开局|开场)(?=[^\s\d０-９.:：/])|\S+/g;
+        const cells = []; let m;
+        while ((m = tokens.exec(text)) !== null) {
+            if (m[0] === text.trim()) break;
+            const part = candidate.boundingBoxForRangeError($.NSMakeRange(m.index, m[0].length), null);
+            if (!part || part.isNil()) { cells.length = 0; break; }
+            const cell = word(m[0], part.boundingBox);
+            if (!(cell.Right > cell.X) || (cells.length && cell.X < cells[cells.length-1].Right - cell.H*0.20)) { cells.length = 0; break; }
+            cells.push(cell);
+        }
+        if (cells.length) words.push.apply(words, cells);
+        else words.push(word(text.trim(), line));
+    }
+    return JSON.stringify(words);
+}

@@ -98,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.target != 'all' && format('["{0}"]', inputs.target) || '["macos","windows"]') }}
+        target: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["windows"]' || inputs.target == 'all' && '["macos","windows"]' || format('["{0}"]', inputs.target)) }}
     runs-on: ${{ matrix.target == 'macos' && 'macos-15-intel' || 'windows-2022' }}
     steps:
       - uses: actions/checkout@v4
@@ -159,7 +159,7 @@ jobs:
           pattern: PCRCalculator*_${{ needs.version.outputs.value }}_*
           path: release
           merge-multiple: true
-      - name: Publish all three packages
+      - name: Publish Windows and Linux packages
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -170,7 +170,6 @@ jobs:
         run: |
           assets=(
             "release/PCRCalculator-${PACKAGE_VERSION}-win-x64.zip"
-            "release/PCRCalculator-${PACKAGE_VERSION}-mac-arm.zip"
             "release/PCRCalculator-${PACKAGE_VERSION}-server-linux.zip"
           )
           for asset in "${assets[@]}"; do
@@ -186,7 +185,7 @@ jobs:
               for asset in "${assets[@]}"; do
                 jq -e --arg name "${asset##*/}" '.assets | any(.name == $name)' <<< "$release_info" > /dev/null
               done
-              echo "Release $RELEASE_TAG already contains all three packages."
+              echo "Release $RELEASE_TAG already contains Windows and Linux packages."
               exit 0
             fi
             release_exists=true

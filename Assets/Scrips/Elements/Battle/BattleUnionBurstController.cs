@@ -27,13 +27,23 @@ namespace Elements.Battle
                 unitCtrl.skillReleased = false;
             }
 
+            // Only the units actually tested before the winner constrain this input.
+            int slot = -1, readyMask = 0, idleMask = 0, firedMask = 0;
             foreach (var unitCtrl in battleManager.UnitList)
             {
+                ++slot;
                 if (unitCtrl.UnionBurstSkillId != 0)
                     unitCtrl.UpdateSkillTarget();
                 else continue;
 
                 var ready = unitCtrl.JudgeSkillReadyAndIsMyTurn();
+                int bit = 0;
+                if (ready && slot < 5 && !unitCtrl.IsOther && !unitCtrl.IsSummonOrPhantom)
+                {
+                    bit = 1 << slot;
+                    readyMask |= bit;
+                    if (unitCtrl.CurrentState == UnitCtrl.ActionState.IDLE) idleMask |= bit;
+                }
                 bool hasCurrentFrameAutoPoint = unitCtrl.critPoint?.frame == BattleHeaderController.CurrentFrameCount &&
                                                 unitCtrl.critPoint.description2 == "AUTO";
                 if (ready && !unitCtrl.lastCanReleaseSkill)
@@ -64,11 +74,15 @@ namespace Elements.Battle
                         //if (!this.battleManager.IsDefenceReplayMode)
                         // this.battleManager.UnitUiCtrl.PlaySkillOn(unitCtrl);
                         unitCtrl.StartCutIn();
+                        firedMask = bit;
                         flag = true;
                         break;
                     }
                 }
             }
+
+            if (readyMask != 0)
+                battleManager.switchSamples.Add((BattleHeaderController.CurrentFrameCount, battleManager.FrameCount, readyMask, idleMask, firedMask));
 
             var setStatus = new BattleManager.eSetStatus[5];
 

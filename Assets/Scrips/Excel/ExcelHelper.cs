@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Data;
 using System.IO;
@@ -747,6 +747,107 @@ namespace ExcelHelper
 
             return result.ToArray();
         }
+        internal static void WriteSwitchAxis(ExcelWorksheet template, int firstRow, int limitTime,
+            List<(int frame, int realFrame, int ready, int idle, int fired)> samples, List<UBDetail> casts)
+        {
+            // Each bit is one of the 64 possible SET/AUTO configurations. Keep a configuration only
+            // if it reproduces both the accepted UB and every earlier opportunity that was passed up.
+            var windows = new List<(int frame, int realFrame, int afterCast, ulong choices)>();
+            int next = 0, frame = -1, realFrame = -1, afterCast = -1;
+            for (int c = 0; c <= casts.Count; c++)
+            {
+                int end = c < casts.Count ? (int)casts[c].sorting : int.MaxValue;
+                ulong choices = ulong.MaxValue;
+                while (next < samples.Count && samples[next].realFrame <= end)
+                {
+                    var s = samples[next++];
+                    ulong valid = 0;
+                    for (int state = 0; state < 64; state++)
+                    {
+                        int pressing = (state & 31) | ((state & 32) == 0 ? 0 : s.idle);
+                        if ((pressing & s.ready) == s.fired) valid |= 1UL << state;
+                    }
+                    // A deliberately delayed UB may not be expressible by holding a switch from the last UB.
+                    if ((choices & valid) == 0)
+                    {
+                        windows.Add((frame, realFrame, afterCast, choices));
+                        frame = s.frame; realFrame = s.realFrame; afterCast = -1;
+                        choices = valid;
+                    }
+                    else choices &= valid;
+                }
+                windows.Add((frame, realFrame, afterCast, choices));
+                if (c < casts.Count) { frame = casts[c].UBTime; realFrame = end; afterCast = c; }
+            }
+
+            var sheet = template.Workbook.Worksheets.Add("开关轴", template);
+            // Preserve two-cell anchors instead of letting EPPlus convert the portraits through pixel sizes.
+            for (int i = 0; i < template.Drawings.Count; i++)
+            {
+                var picture = template.Drawings[i]; var copy = sheet.Drawings[i];
+                foreach (var (from, to) in new[] { (picture.From, copy.From), (picture.To, copy.To) })
+                {
+                    to.Row = from.Row; to.Column = from.Column;
+                    to.RowOff = from.RowOff; to.ColumnOff = from.ColumnOff;
+                }
+            }
+            if (template.Dimension.End.Column >= 18)
+            {
+                sheet.Column(16).Width = 19; sheet.Column(17).Width = 16; sheet.Column(18).Width = 48;
+            }
+            int last = template.Dimension.End.Row, timeUp = firstRow + casts.Count;
+            sheet.Cells[firstRow, 1, last, 10].Clear();
+            sheet.Cells[8, 12, last, 13].Clear(); // The template's SET hints, below its version panel.
+
+            int Second(int f) => limitTime - f / 60;
+            var repeated = casts.Where(c => !c.isBossUB).GroupBy(c => (Second(c.UBTime), c.unitData.unitId)).Where(g => g.Count() > 1)
+                .Select(g => g.Key).ToHashSet();
+            int row = firstRow, until = 0, previous = 0;
+            for (int i = 0; i < windows.Count; i++)
+            {
+                var w = windows[i];
+                var cast = w.afterCast < 0 ? null : casts[w.afterCast];
+                int second = Second(w.frame), state = previous;
+                bool change = i == until;
+                if (change)
+                {
+                    // Coalesce adjacent UB windows as long as a single configuration works throughout.
+                    ulong choices = w.choices;
+                    until = i + 1;
+                    while (until < windows.Count && (choices & windows[until].choices) != 0)
+                        choices &= windows[until++].choices;
+                    state = Enumerable.Range(0, 64).Where(n => (choices & (1UL << n)) != 0)
+                        .OrderBy(n => Enumerable.Range(0, 6).Count(bit => ((n ^ previous) & (1 << bit)) != 0)).First();
+                }
+                else if (cast == null || !cast.isBossUB && !repeated.Contains((second, cast.unitData.unitId))) continue;
+
+                int source = w.afterCast < 0 ? timeUp : firstRow + w.afterCast;
+                template.Cells[source, 1, source, 10].Copy(sheet.Cells[row, 1]);
+                bool bossSwitch = change && cast?.isBossUB == true;
+                if (cast == null || bossSwitch)
+                {
+                    // Opening/timed rows and a BOSS with a switch need a separate operation cell.
+                    sheet.Cells[row, 2, row, 10].Merge = false;
+                    sheet.Cells[row, 4, row, 6].Merge = true;
+                    sheet.Cells[row, 9, row, 10].Merge = true;
+                }
+                if (i == 0 || bossSwitch) sheet.Cells[row, 1, row, 10].Style.Fill.PatternType = ExcelFillStyle.None;
+                sheet.Cells[row, 1].Value = i == 0 ? 0 : w.frame;
+                if (i == 0) sheet.Cells[row, 1].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+                sheet.Cells[row, 2].Value = i == 0 ? "开局" : second >= 60 ? $"{second / 60}:{second % 60:00}" : (object)second;
+                if (bossSwitch) sheet.Cells[row, 3].Value = "BOSS";
+                if (change || cast?.isBossUB == false)
+                {
+                    var mask = string.Concat(Enumerable.Range(0, 5).Reverse().Select(bit => (state & (1 << bit)) != 0 ? 'O' : 'X'));
+                    string timing = i != 0 && cast == null ? $"实帧{w.realFrame} " : "";
+                    string auto = i == 0 || ((state ^ previous) & 32) != 0 ? ((state & 32) != 0 ? " 开AUTO" : " 关AUTO") : "";
+                    sheet.Cells[row, 4].Value = timing + mask + auto;
+                }
+                previous = state; row++;
+            }
+            template.Cells[timeUp, 1, timeUp, 10].Copy(sheet.Cells[row, 1]);
+        }
+
         private static void CreateGuildTimeLineExcel(FileInfo newFile)
         {
             var setData = ParseSetStatus();
@@ -877,7 +978,7 @@ namespace ExcelHelper
                 worksheet0.MySetValue(currentLineNum, 8, "ub总伤", blod: true, backColor: backColotInt_2);
                 worksheet0.Cells[currentLineNum, 9, currentLineNum, 10].Merge = true;
                 worksheet0.MySetValue(currentLineNum, 9, "说明", blod: true, backColor: backColotInt_2);
-                currentLineNum++;
+                int firstRow = ++currentLineNum;
                 List<UBDetail> UBList = TimelineData.uBDetails;
                 //UBList.Sort((a, b) => a.UBTime - b.UBTime);
                 var dmglist = GuildCalculator.Instance.dmglist
@@ -1540,6 +1641,8 @@ namespace ExcelHelper
                     lineNum++;
                 }
 
+                WriteSwitchAxis(worksheet0, firstRow, MyGameCtrl.Instance.tempData.SettingData.limitTime,
+                    BattleManager.Instance.switchSamples, UBList);
                 package.Save();
             }
         }

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Local Windows guild-chart reader. GUILD_AXIS_IMAGE or bitmap clipboard -> UTF-8 stdout.
+"""Local guild-chart reader. GUILD_AXIS_IMAGE (PNG/JPEG file) -> UTF-8 stdout.
 
 Requires rapidocr-onnxruntime==1.4.4 with its bundled PP-OCRv4 models. A portable
 installation can point GUILD_AXIS_OCR_LIB at its local Python package directory.
@@ -395,17 +395,11 @@ class Reader:
 
 
 def main():
-    from PIL import Image, ImageGrab
-    path=os.environ.get('GUILD_AXIS_IMAGE','')
-    if path:
-        p=Path(path).absolute()
-        if str(p).startswith('\\\\') or p.suffix.lower() not in ('.png','.jpg','.jpeg') or p.stat().st_size>32*1024*1024:
-            raise ValueError('请选择本机 32 MB 以内的 PNG/JPEG。')
-        src=Image.open(p,formats=('PNG','JPEG'))
-    else:
-        src=ImageGrab.grabclipboard()
-        if not isinstance(src,Image.Image): raise ValueError('剪贴板没有位图，请复制图片本身。')
-    with src:
+    from PIL import Image
+    p=Path(os.environ['GUILD_AXIS_IMAGE']).absolute()
+    if str(p).startswith('\\\\') or p.suffix.lower() not in ('.png','.jpg','.jpeg'):
+        raise ValueError('请选择本机 PNG/JPEG。')
+    with Image.open(p,formats=('PNG','JPEG')) as src:
         if src.width*src.height>24_000_000: raise ValueError('图片太大，请先裁剪。')
         reader=Reader()
         image=reader.cv.cvtColor(reader.np.asarray(src.convert('RGB')),reader.cv.COLOR_RGB2BGR)

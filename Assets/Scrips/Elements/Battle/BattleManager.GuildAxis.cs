@@ -49,7 +49,6 @@ namespace Elements.Battle
             game.IsSemanMode = app.isSemanMode = launch.isSemanMode = false;
             temp.importedAxis = null;
             DiscardImportedAxis();
-            GuildManager.Instance?.RefreshAxisTeam(temp.importedAxisSlot);
             app.WindowMessage($"队伍{temp.importedAxisSlot + 1}已转为正常轴");
         }
 
@@ -61,7 +60,7 @@ namespace Elements.Battle
             string error = GuildAxisPlayback.Validate(plan, team.Length);
             if (error == null && (plan.unitIds == null || !plan.unitIds.SequenceEqual(team.Select(u => u.UnitId)))) error = "阵容不符，请重导图文轴";
             var boss = BossUnit ?? (EnemyList.Count == 1 ? EnemyList[0] : null);
-            if (error == null && boss == null && plan.cues.Any(c => c.kind == GuildAxisCueKind.Boss || c.triggerSlot == -1 && c.trigger != GuildAxisTrigger.Immediate && c.trigger != GuildAxisTrigger.RemainingSecond)) error = "图文轴未找到BOSS";
+            if (error == null && boss == null && plan.cues.Any(c => c.kind == GuildAxisCueKind.Boss || c.triggerSlot == -1 && GuildAxisPlayback.IsEvent(c))) error = "图文轴未找到BOSS";
             void Report(string reason)
             {
                 Debug.LogWarning(reason);

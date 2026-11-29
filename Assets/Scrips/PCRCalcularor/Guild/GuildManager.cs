@@ -366,7 +366,7 @@ namespace PCRCaculator.Guild
             //Load();
             //LoadAddedPlayerData();
             RefreshOnStart();
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+#if UNITY_EDITOR_WIN || UNITY_EDITOR_OSX || (!UNITY_EDITOR && (UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX))
             AddAxisImportButton();
 #endif
             if (MainManager.Instance.AutoCalculatorData.isCalculating)
@@ -477,8 +477,6 @@ namespace PCRCaculator.Guild
                 if (toggle.isOn)
                 {
                     SettingData.currentPlayerGroupNum = idx + currentPage * 5 - 5;
-                    AutoModeToggle.isOn = SettingData.GetCurrentPlayerGroup().useAutoMode;
-                    SetModeToggle.isOn = SettingData.GetCurrentPlayerGroup().useSetMode;
                 }
                 idx++;
             }
@@ -1807,11 +1805,6 @@ namespace PCRCaculator.Guild
             Refresh();
             RefreshCalcSettings_start();
             EditingUBTime(false);
-            AutoModeToggle.isOn = data.useAutoMode;
-            SetModeToggle.isOn = data.useSetMode;
-            SemanModeToggle.isOn = data.useSemanMode;
-            if (SequenceUBToggle != null)
-                SequenceUBToggle.isOn = data.useSequenceUB;
             isInit = false;
         }
         private void RefreshCharacterGroupToggle()
@@ -1943,12 +1936,79 @@ namespace PCRCaculator.Guild
         internal void RefreshAxisTeam(int slot)
         {
             if (isLightStart || SettingData.currentPlayerGroupNum != slot) return;
-            AutoModeToggle.SetIsOnWithoutNotify(false);
-            SetModeToggle.SetIsOnWithoutNotify(false);
-            SemanModeToggle.SetIsOnWithoutNotify(false);
-            SequenceUBToggle?.SetIsOnWithoutNotify(false);
             Refresh();
         }
+
+#if UNITY_5_3_OR_NEWER
+        private Text importedUBTitle, importedUBText;
+        private ScrollRect importedUBScroll;
+
+        private void CreateImportedUBView()
+        {
+            var mode = (RectTransform)SemanModeToggle.transform;
+            importedUBTitle = Instantiate(UBTimeEditButtonText, mode.parent, false);
+            importedUBTitle.text = "图文UB";
+            importedUBTitle.raycastTarget = false;
+            var title = importedUBTitle.rectTransform;
+            title.anchorMin = mode.anchorMin;
+            title.anchorMax = mode.anchorMax;
+            title.sizeDelta = mode.sizeDelta;
+            title.anchoredPosition = mode.anchoredPosition;
+
+            // The five player lanes share a horizontal layout. When hidden, the preview fills their space.
+            var lanes = UnitUBTimes[0].transform.parent;
+            var panel = new GameObject("图文UB原文", typeof(RectTransform), typeof(Image), typeof(RectMask2D), typeof(ScrollRect));
+            panel.layer = lanes.gameObject.layer;
+            panel.transform.SetParent(lanes, false);
+            var background = panel.GetComponent<Image>();
+            var skin = UnitUBTimes[0].inputField.image;
+            background.sprite = skin.sprite;
+            background.type = skin.type;
+
+            importedUBText = Instantiate(UBTimeEditButtonText, panel.transform, false);
+            importedUBText.alignment = TextAnchor.UpperLeft;
+            importedUBText.raycastTarget = importedUBText.supportRichText = false;
+            importedUBText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            importedUBText.verticalOverflow = VerticalWrapMode.Overflow;
+            var body = importedUBText.rectTransform;
+            body.anchorMin = Vector2.up;
+            body.anchorMax = Vector2.one;
+            body.pivot = new Vector2(.5f, 1);
+            body.sizeDelta = new Vector2(-16, 0);
+            body.anchoredPosition = Vector2.zero;
+            body.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            importedUBScroll = panel.GetComponent<ScrollRect>();
+            importedUBScroll.content = body;
+            importedUBScroll.horizontal = false;
+            importedUBScroll.movementType = ScrollRect.MovementType.Clamped;
+            importedUBScroll.scrollSensitivity = importedUBText.fontSize * 2;
+        }
+
+        private void RefreshImportedUBView(GuildPlayerGroupData group)
+        {
+            bool show = group.importedAxis != null;
+            if (importedUBScroll == null)
+            {
+                if (!show) return;
+                CreateImportedUBView();
+            }
+            if (show && isEditingUBTime) EditingUBTime(false);
+            SemanModeToggle.gameObject.SetActive(!show);
+            UBTimeEditButtonText.transform.parent.gameObject.SetActive(!show);
+            if (SequenceUBToggle != null) SequenceUBToggle.gameObject.SetActive(!show);
+            foreach (var lane in UnitUBTimes) lane.gameObject.SetActive(!show); // Includes the separate boss lane.
+            importedUBTitle.gameObject.SetActive(show);
+            importedUBScroll.gameObject.SetActive(show);
+
+            string source = show ? group.importedAxisText ?? string.Empty : string.Empty;
+            if (source.Length > GuildAxisText.MaxSourceLength)
+                source = $"原文超过 {GuildAxisText.MaxSourceLength} 个字符，可在「导入图文轴」中查看。";
+            if (importedUBText.text == source) return;
+            importedUBText.text = source;
+            importedUBScroll.StopMovement();
+            importedUBText.rectTransform.anchoredPosition = Vector2.zero;
+        }
+#endif
 
         private void Refresh()
         {
@@ -1997,12 +2057,15 @@ namespace PCRCaculator.Guild
                 UnitUBTimes[5].SetSemanUBTimes(data.SemanUBExecTimeData[5]);
             else
                 UnitUBTimes[5].SetSemanUBTimes(new List<int>());
-            AutoModeToggle.isOn = data.useAutoMode;
-            SetModeToggle.isOn = data.useSetMode;
-            SemanModeToggle.isOn = data.useSemanMode;
-            if (SequenceUBToggle != null)
-                SequenceUBToggle.isOn = data.useSequenceUB;
+            // Loading a team must not run change callbacks with the previous team's toggles.
+            AutoModeToggle.SetIsOnWithoutNotify(data.useAutoMode);
+            SetModeToggle.SetIsOnWithoutNotify(data.useSetMode);
+            SemanModeToggle.SetIsOnWithoutNotify(data.useSemanMode);
+            SequenceUBToggle?.SetIsOnWithoutNotify(data.useSequenceUB);
             RefreshSequenceUBInput(true);
+#if UNITY_5_3_OR_NEWER
+            RefreshImportedUBView(data);
+#endif
             timeLineTexts[0].text = data.timeLineData.DataName;
             timeLineTexts[1].text = data.timeLineData.GetDescribe();
             if (IsTalentQuestBoss)
@@ -2353,7 +2416,8 @@ namespace PCRCaculator.Guild
             return SemanModeToggle != null &&
                 SemanModeToggle.isOn &&
                 SequenceUBToggle != null &&
-                SequenceUBToggle.isOn;
+                SequenceUBToggle.isOn &&
+                SettingData.GetCurrentPlayerGroup().importedAxis == null;
         }
 
         private void RefreshSequenceUBInput(bool loadSavedValue)
