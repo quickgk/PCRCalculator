@@ -799,27 +799,62 @@ namespace ExcelHelper
             sheet.Cells[firstRow, 1, last, 10].Clear();
             sheet.Cells[8, 12, last, 13].Clear(); // The template's SET hints, below its version panel.
 
+            // Minimize live switch rows first, then individual SET/AUTO clicks over the whole axis.
+            var allStates = Enumerable.Range(0, 64).ToArray();
+            var flips = new int[64];
+            for (int n = 1; n < 64; n++) flips[n] = flips[n >> 1] + (n & 1);
+            var nextState = new int[windows.Count, 64];
+            var cost = new (int rows, int clicks)[64];
+            for (int i = windows.Count - 1; i > 0; i--)
+            {
+                var allowed = allStates.Where(n => (windows[i].choices & (1UL << n)) != 0).ToArray();
+                var suffix = new (int rows, int clicks)[64];
+                foreach (int from in allStates)
+                {
+                    var best = (int.MaxValue, int.MaxValue);
+                    foreach (int to in allowed)
+                    {
+                        var candidate = (cost[to].rows + (from == to ? 0 : 1), cost[to].clicks + flips[from ^ to]);
+                        int order = candidate.CompareTo(best);
+                        if (order < 0 || order == 0 && to == from)
+                        {
+                            best = candidate;
+                            nextState[i, from] = to;
+                        }
+                    }
+                    suffix[from] = best;
+                }
+                cost = suffix;
+            }
+            // Opening switches are preset; count them only to break a tie between equally easy axes.
+            var states = new int[windows.Count];
+            states[0] = allStates.Where(n => (windows[0].choices & (1UL << n)) != 0)
+                .OrderBy(n => cost[n]).ThenBy(n => flips[n]).First();
+            for (int i = 1; i < states.Length; i++) states[i] = nextState[i, states[i - 1]];
+
             int Second(int f) => limitTime - f / 60;
-            var repeated = casts.Where(c => !c.isBossUB).GroupBy(c => (Second(c.UBTime), c.unitData.unitId)).Where(g => g.Count() > 1)
-                .Select(g => g.Key).ToHashSet();
-            int row = firstRow, until = 0, previous = 0;
-            for (int i = 0; i < windows.Count; i++)
+            bool Changes(int i) => i == 0 || states[i] != states[i - 1];
+            var rows = new Stack<int>();
+            (int second, int unitId)? nextPlayer = null;
+            for (int i = windows.Count - 1; i >= 0; i--)
             {
                 var w = windows[i];
                 var cast = w.afterCast < 0 ? null : casts[w.afterCast];
-                int second = Second(w.frame), state = previous;
-                bool change = i == until;
-                if (change)
-                {
-                    // Coalesce adjacent UB windows as long as a single configuration works throughout.
-                    ulong choices = w.choices;
-                    until = i + 1;
-                    while (until < windows.Count && (choices & windows[until].choices) != 0)
-                        choices &= windows[until++].choices;
-                    state = Enumerable.Range(0, 64).Where(n => (choices & (1UL << n)) != 0)
-                        .OrderBy(n => Enumerable.Range(0, 6).Count(bit => ((n ^ previous) & (1 << bit)) != 0)).First();
-                }
-                else if (cast == null || !cast.isBossUB && !repeated.Contains((second, cast.unitData.unitId))) continue;
+                (int second, int unitId)? player = null;
+                if (cast != null && !cast.isBossUB) player = (Second(w.frame), cast.unitData.unitId);
+                // Keep a no-op UB only if dropping it would trigger the next row on the wrong occurrence.
+                if (!Changes(i) && cast?.isBossUB != true && (!player.HasValue || player != nextPlayer)) continue;
+                rows.Push(i);
+                nextPlayer = player;
+            }
+
+            int row = firstRow;
+            foreach (int i in rows)
+            {
+                var w = windows[i];
+                var cast = w.afterCast < 0 ? null : casts[w.afterCast];
+                int second = Second(w.frame), state = states[i];
+                bool change = Changes(i);
 
                 int source = w.afterCast < 0 ? timeUp : firstRow + w.afterCast;
                 template.Cells[source, 1, source, 10].Copy(sheet.Cells[row, 1]);
@@ -838,12 +873,15 @@ namespace ExcelHelper
                 if (bossSwitch) sheet.Cells[row, 3].Value = "BOSS";
                 if (change || cast?.isBossUB == false)
                 {
-                    var mask = string.Concat(Enumerable.Range(0, 5).Reverse().Select(bit => (state & (1 << bit)) != 0 ? 'O' : 'X'));
-                    string timing = i != 0 && cast == null ? $"实帧{w.realFrame} " : "";
-                    string auto = i == 0 || ((state ^ previous) & 32) != 0 ? ((state & 32) != 0 ? " 开AUTO" : " 关AUTO") : "";
-                    sheet.Cells[row, 4].Value = timing + mask + auto;
+                    int changedBits = i == 0 ? 63 : state ^ states[i - 1];
+                    var operation = new List<string>(3);
+                    if (i != 0 && cast == null) operation.Add($"实帧{w.realFrame}");
+                    if ((changedBits & 31) != 0)
+                        operation.Add(string.Concat(Enumerable.Range(0, 5).Reverse().Select(bit => (state & (1 << bit)) != 0 ? 'O' : 'X')));
+                    if ((changedBits & 32) != 0) operation.Add((state & 32) != 0 ? "开AUTO" : "关AUTO");
+                    sheet.Cells[row, 4].Value = operation.Count == 0 ? null : string.Join(" ", operation);
                 }
-                previous = state; row++;
+                row++;
             }
             template.Cells[timeUp, 1, timeUp, 10].Copy(sheet.Cells[row, 1]);
         }
