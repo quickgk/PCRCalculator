@@ -80,21 +80,17 @@ namespace Elements.Battle
     abstract public class SemanUBFitness : IFitness
     {
         abstract public long GetFitness();
-        public Func<List<List<int>>, (double Fitness, List<int> UbCounts)> RemoteEvaluation;
+        public Func<List<List<int>>, (double? Fitness, List<int> UbCounts)> RemoteEvaluation;
+        public bool RequireStrictSwitches;
         public CancellationToken CancellationToken;
         public double Evaluate(IChromosome chromosome)
         {
-            var genes = chromosome.GetGenes();
+            var candidate = (SemanUBChromosome)chromosome;
+            var semanUb = candidate.FullSequence();
             var mainManager = MainManager.Instance;
-            var semanUb = new List<List<int>>();
-            for (int i = 0; i < genes.Length; i++)
-            {
-                var gene = genes[i].Value as List<int>;
-                semanUb.Add(GAUBOptimization.fixPreGenes[i].Concat(gene).ToList());
-            }
             CancellationToken.ThrowIfCancellationRequested();
             List<int> counts;
-            double damage;
+            double? damage;
             if (RemoteEvaluation != null)
             {
                 var response = RemoteEvaluation(semanUb);
@@ -109,8 +105,9 @@ namespace Elements.Battle
                 MyGameCtrl.Instance.isGAEvaluateFinished = false;
                 UnityMainThreadDispatcher.Instance().Enqueue(() =>
                 {
-                    if (!CancellationToken.IsCancellationRequested)
-                        MyGameCtrl.Instance.ReStart();
+                    if (CancellationToken.IsCancellationRequested) return;
+                    MyGameCtrl.Instance.ReStart();
+                    if (RequireStrictSwitches) BattleManager.Instance.BeginStrictSwitchValidation();
                 });
                 while (!MyGameCtrl.Instance.isGAEvaluateFinished)
                 {
@@ -118,7 +115,7 @@ namespace Elements.Battle
                     Thread.Sleep(100);
                 }
                 counts = BattleManager.Instance.semanubmanager.UBNums;
-                damage = GetFitness();
+                damage = !RequireStrictSwitches || BattleManager.Instance.StrictSwitchFeasible ? GetFitness() : (double?)null;
             }
             var UBNums = counts.Select((x, i) => Math.Max(0, x - GAUBOptimization.fixPreGenes[i].Count)).ToList();
             for (int i = 0; i < semanUb.Count; i++)
@@ -129,15 +126,15 @@ namespace Elements.Battle
                     gene.Add(0);
                 }
             }
-            ((SemanUBChromosome)chromosome).UbNums = UBNums;
+            candidate.UbNums = UBNums;
             var owner = GAUBOptimization.instance;
             UnityMainThreadDispatcher.Instance().Enqueue(() =>
             {
                 if (owner != null && !CancellationToken.IsCancellationRequested)
-                    owner.damageText.text = damage.ToString("N0");
+                    owner.damageText.text = damage?.ToString("N0") ?? "不符合无目押";
             });
-            ((SemanUBChromosome)chromosome).totalDamage = damage;
-            return damage;
+            candidate.totalDamage = damage;
+            return damage ?? -1d;
         }
     }
 
@@ -241,7 +238,7 @@ namespace Elements.Battle
         };
 
         private readonly int UBNum = 0;
-        public double totalDamage = 0;
+        public double? totalDamage; // No score until this candidate passes the requested constraints.
 
         public List<int> UbNums = new List<int>();
 
@@ -264,6 +261,9 @@ namespace Elements.Battle
             }
             return new Gene(new List<int>(reusableList));
         }
+
+        internal List<List<int>> FullSequence() => GetGenes().Select((gene, slot) =>
+            GAUBOptimization.fixPreGenes[slot].Concat((List<int>)gene.Value).ToList()).ToList();
 
         public override IChromosome CreateNew()
         {
@@ -301,9 +301,10 @@ namespace Elements.Battle
 
             var child = parent1.CreateNew() as SemanUBChromosome;
 
-            var totalDamage1 = parent1.totalDamage;
-            var totalDamage2 = parent2.totalDamage;
-            var totalDamageSum = totalDamage1 + totalDamage2;
+            var totalDamage1 = parent1.totalDamage.GetValueOrDefault();
+            var totalDamage2 = parent2.totalDamage.GetValueOrDefault();
+            var sum = totalDamage1 + totalDamage2;
+            var firstParentChance = sum > 0 ? totalDamage1 / sum : 0.5;
             var random = RandomizationProvider.Current;
 
             for (int i = 0; i < parent1.Length; i++)
@@ -323,7 +324,7 @@ namespace Elements.Battle
                 for (int j = prefix; j < minLength; j++)
                 {
                     var probability = random.GetDouble();
-                    newGene.Add(probability < totalDamage1 / totalDamageSum ? gene1[j] : gene2[j]);
+                    newGene.Add(probability < firstParentChance ? gene1[j] : gene2[j]);
                 }
 
                 child.UbNums[i] = minLength - 1;
@@ -349,8 +350,11 @@ namespace Elements.Battle
                 if (random.GetDouble() < 0.5)
                 {
                     int pos = random.GetInt(0, semanChromosome.UbNums[i] + 1);
-                    gene[pos] = listIndex[random.GetInt(0, listIndex.Count)];
-                    semanChromosome.ReplaceGene(i, new Gene(gene));
+                    // Cloned chromosomes can share the original list and its cached fitness.
+                    var mutated = new List<int>(gene);
+                    mutated[pos] = listIndex[random.GetInt(0, listIndex.Count)];
+                    semanChromosome.ReplaceGene(i, new Gene(mutated));
+                    semanChromosome.totalDamage = null;
                 }
 
             }
@@ -434,6 +438,7 @@ namespace Elements.Battle
         public List<InputField> fixUb;
         public List<TMP_InputField> DIYSemanUb;
         public Toggle useRemote;
+        private Toggle strictSwitches;
         public Toggle considerSet;
         public Toggle considerAuto;
         public Toggle considerSkill;
@@ -450,7 +455,7 @@ namespace Elements.Battle
         private void Awake()
         {
             instance = this;
-            AddOfflineToggle();
+            AddOptimizationToggles();
         }
 
         private readonly Vector3[] panelCorners = new Vector3[4];
@@ -494,22 +499,23 @@ namespace Elements.Battle
             content.localScale = new UnityEngine.Vector3(scale, scale, 1);
         }
 
-        private void AddOfflineToggle()
+        private void AddOptimizationToggles()
         {
-            // The scene also has this component; only the instantiated panel has inputs.
-            if (populationMin == null || considerSet == null || useRemote != null)
-                return;
-            useRemote = Instantiate(considerSet, transform, false);
-            useRemote.name = "useRemote";
-            useRemote.group = null;
-            useRemote.onValueChanged = new Toggle.ToggleEvent();
-            useRemote.isOn = true;
-            useRemote.interactable = true;
-            var rect = (RectTransform)useRemote.transform;
-            rect.anchorMin = rect.anchorMax = new Vector2(1, 1);
-            rect.anchoredPosition = new Vector2(-196, -326);
-            rect.sizeDelta = new Vector2(130, 24);
-            useRemote.GetComponentInChildren<Text>().text = "脱机优化";
+            if (populationMin == null || considerSet == null) return;
+            var setRect = (RectTransform)considerSet.transform;
+            Toggle AddToggle(string id, string label, Vector2 position)
+            {
+                var toggle = Instantiate(considerSet, setRect.parent, false);
+                toggle.name = id;
+                toggle.group = null;
+                toggle.onValueChanged = new Toggle.ToggleEvent();
+                toggle.isOn = true;
+                ((RectTransform)toggle.transform).anchoredPosition = position;
+                toggle.GetComponentInChildren<Text>().text = label;
+                return toggle;
+            }
+            if (useRemote == null) useRemote = AddToggle("useRemote", "脱机优化", new Vector2(-306, -488));
+            strictSwitches = AddToggle("strictSwitches", "无目押", setRect.anchoredPosition + Vector2.up * 30);
         }
 
         private int ParseInt(InputField inputField, int defaultValue)
@@ -550,8 +556,8 @@ namespace Elements.Battle
         public void Update()
         {
             RefreshPanelLayout();
-            if (useRemote != null)
-                useRemote.interactable = gaThread == null || !gaThread.IsAlive;
+            if (strictSwitches != null)
+                useRemote.interactable = strictSwitches.interactable = gaThread == null || !gaThread.IsAlive;
             if (ga == null || !ga.IsRunning)
             {
                 return;
@@ -628,9 +634,12 @@ namespace Elements.Battle
             var populationMinValue = ParseInt(populationMin, 50);
             var populationMaxValue = ParseInt(populationMax, 1000);
 
-            bestDamage = 0;
+            bool strict = strictSwitches.isOn;
+            bestDamage = strict ? double.NegativeInfinity : 0;
             bestGenes.Clear();
-            bestDamageText.text = "0";
+            if (strict)
+                foreach (var column in bestGenesTexts) column.text = "";
+            bestDamageText.text = strict ? "暂无无目押" : "0";
             historyTexts.text = "";
             var selection = new EliteSelection();
             var crossover = new SemanUBCrossover();
@@ -690,13 +699,14 @@ namespace Elements.Battle
             runCancellation = new CancellationTokenSource();
             var cancellation = runCancellation;
             fitness.CancellationToken = cancellation.Token;
+            fitness.RequireStrictSwitches = strict;
             if (offline)
             {
                 remoteSimulator = new RemoteSimulator();
                 remoteSimulator.CreateRequest(MainManager.Instance.GuildBattleData);
                 var simulator = remoteSimulator;
                 fitness.RemoteEvaluation = sequence => simulator.SimulateSeman(sequence, target,
-                    tpDemandValue, cancellation.Token).GetAwaiter().GetResult();
+                    tpDemandValue, strict, cancellation.Token).GetAwaiter().GetResult();
             }
             MyGameCtrl.Instance.IsGAUbMode = true;
 
@@ -704,19 +714,15 @@ namespace Elements.Battle
             {
                 if (cancellation.IsCancellationRequested)
                     return;
-                var bestChromosome = (SemanUBChromosome)ga.BestChromosome;
-                var totalDamage = bestChromosome.totalDamage;
-                var damageStr = totalDamage.ToString("N0");
-                if (totalDamage > bestDamage)
+                var populationMembers = ga.Population.CurrentGeneration.Chromosomes;
+                var eligible = populationMembers.Cast<SemanUBChromosome>().Where(c => c.totalDamage.HasValue).ToList();
+                var bestChromosome = eligible.OrderByDescending(c => c.totalDamage.Value).FirstOrDefault();
+                if (bestChromosome != null && bestChromosome.totalDamage.Value > bestDamage)
                 {
-                    var genes = new List<List<int>>();
-                    for (int i = 0; i < bestChromosome.Length; i++)
-                    {
-                        var gene = bestChromosome.GetGene(i).Value as List<int>;
-                        genes.Add(fixPreGenes[i].Concat(gene).ToList());
-                    }
+                    var totalDamage = bestChromosome.totalDamage.Value;
+                    var damageStr = totalDamage.ToString("N0");
+                    var genes = bestChromosome.FullSequence();
                     bestDamage = totalDamage;
-                    bestGenes = genes;
                     UnityMainThreadDispatcher.Instance().Enqueue(() =>
                     {
                         if (this == null || cancellation.IsCancellationRequested)
@@ -725,26 +731,21 @@ namespace Elements.Battle
                         {
                             bestGenesTexts[i].text = string.Join("\n", genes[i]);
                         }
+                        bestGenes = genes;
                         bestDamageText.text = damageStr;
                         Save();
                     });
                 }
-                List<double> damages = new List<double>();
-                foreach (var chromosome in ga.Population.CurrentGeneration.Chromosomes)
-                {
-                    damages.Add(((SemanUBChromosome)chromosome).totalDamage);
-                }
-                var minDamage = damages.Min().ToString("N0");
-                var maxDamage = damages.Max().ToString("N0");
-                var avgDamage = damages.Average();
-                var std = (damages.Select(x => Math.Pow(x - avgDamage, 2)).Sum() / damages.Count).ToString("E");
-                var avgDamageText = avgDamage.ToString("N0");
+                var scores = eligible.Select(c => c.totalDamage.Value).ToList();
+                var summary = scores.Count == 0 ? "暂无无目押" : $"[{scores.Min():N0}, {scores.Max():N0}] {scores.Average():N0}";
+                if (strict) summary = $"可用 {eligible.Count}/{populationMembers.Count}  {summary}";
+                int generation = ga.GenerationsNumber;
                 UnityMainThreadDispatcher.Instance().Enqueue(() =>
                 {
                     if (this == null || cancellation.IsCancellationRequested)
                         return;
                     var time = System.DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-                    var newHistoryEntry = $"{time}/{ga.GenerationsNumber}: [{minDamage}, {maxDamage}] {avgDamageText}";
+                    var newHistoryEntry = $"{time}/{generation}: {summary}";
                     var historyLines = historyTexts.text.Split('\n').ToList();
                     historyLines.Insert(0, newHistoryEntry);
                     if (historyLines.Count() > 20)
@@ -803,6 +804,7 @@ namespace Elements.Battle
 
         public void Save()
         {
+            if (bestGenes.Count == 0) return;
             var guildSettingData = MyGameCtrl.Instance.tempData.SettingData.GetCurrentPlayerGroup();
             guildSettingData.SemanUBExecTimeData.Clear();
             guildSettingData.SemanUBExecTimeData.AddRange(bestGenes);
@@ -828,21 +830,20 @@ namespace Elements.Battle
 
         public void CopyPopulation()
         {
-            var chromosomes = ga.Population.CurrentGeneration.Chromosomes;
-            string text = "";
-            foreach (var chromosome in chromosomes)
-            {
-                var genes = new List<List<int>>();
-                for (int i = 0; i < chromosome.Length; i++)
+            bool strict = ga == null ? strictSwitches.isOn : ((SemanUBFitness)ga.Fitness).RequireStrictSwitches;
+            var rows = ga?.Population.CurrentGeneration?.Chromosomes.Cast<SemanUBChromosome>()
+                .Where(c => !strict || c.totalDamage.HasValue)
+                .Select(c =>
                 {
-                    var gene = chromosome.GetGene(i).Value as List<int>;
-                    genes.Add(gene);
-                }
-                text += string.Join(" ", genes.Select(gene => string.Join(",", gene)));
-                text += " " + ((SemanUBChromosome)chromosome).totalDamage;
-                text += "\n";
+                    var genes = strict ? c.FullSequence() : c.GetGenes().Select(g => (List<int>)g.Value);
+                    return string.Join(" ", genes.Select(lane => string.Join(",", lane))) + " " + c.totalDamage.GetValueOrDefault();
+                }).ToList();
+            if (rows == null || rows.Count == 0)
+            {
+                if (strict) MainManager.Instance.WindowMessage("暂无无目押轴可复制");
+                return;
             }
-            GUIUtility.systemCopyBuffer = text;
+            GUIUtility.systemCopyBuffer = string.Join("\n", rows) + "\n";
             MainManager.Instance.WindowMessage("已复制到剪贴板");
         }
 

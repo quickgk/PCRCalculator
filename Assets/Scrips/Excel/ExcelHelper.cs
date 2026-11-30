@@ -868,8 +868,9 @@ namespace ExcelHelper
                 }
                 if (i == 0 || bossSwitch) sheet.Cells[row, 1, row, 10].Style.Fill.PatternType = ExcelFillStyle.None;
                 sheet.Cells[row, 1].Value = i == 0 ? 0 : w.frame;
-                if (i == 0) sheet.Cells[row, 1].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+                sheet.Cells[row, 1].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
                 sheet.Cells[row, 2].Value = i == 0 ? "开局" : second >= 60 ? $"{second / 60}:{second % 60:00}" : (object)second;
+                sheet.Cells[row, 2].Style.Fill.PatternType = ExcelFillStyle.None;
                 if (bossSwitch) sheet.Cells[row, 3].Value = "BOSS";
                 if (change || cast?.isBossUB == false)
                 {

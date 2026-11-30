@@ -52,7 +52,7 @@ namespace Elements
         // public Dictionary<int, UnitCtrl> enemyUnitCtrlDic = new Dictionary<int, UnitCtrl>();
 
         public bool IsGAUbMode;
-        public bool isGAEvaluateFinished;
+        public volatile bool isGAEvaluateFinished;
         public bool IsAutoMode;
         public bool IsSetMode;
         public bool IsSemanMode;
@@ -720,6 +720,8 @@ namespace Elements
             BattleUIManager.Instance.ReStart();
             StageServerSetState(req.IsGuildBattle, req.IsSetMode, req.SetToggles);
             staticBattleManager.Init(this);
+            if (req.RequireStrictSwitches)
+                staticBattleManager.BeginStrictSwitchValidation();
 
             if (req.IsGuildBattle)
             {

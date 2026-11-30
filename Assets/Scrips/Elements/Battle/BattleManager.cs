@@ -4584,6 +4584,8 @@ namespace Elements.Battle
         private void ResetPerBattleTransientState()
         {
             ImportedAxis = null;
+            StrictSwitchWindows = null;
+            strictSwitchTeam = null;
             scriptMgr = null;
             UnitCtrl.ResetGlobalOperationPoint();
             battleResult = eBattleResult.INVALID_VALUE;
@@ -5299,6 +5301,7 @@ namespace Elements.Battle
 
             }
 
+            if (StrictSwitchFeasible) BindStrictSwitchAnchors();
             if (!BindImportedAxis(gameCtrl))
             {
                 battleManager.BattleReady = false;

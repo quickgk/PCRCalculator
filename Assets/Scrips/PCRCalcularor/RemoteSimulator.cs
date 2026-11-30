@@ -211,17 +211,18 @@ namespace PCRCaculator
             return Send(new JArray(Enumerable.Range(0, times).Select(_ => request.DeepClone())), CancellationToken.None);
         }
 
-        internal async Task<(double Fitness, List<int> UbCounts)> SimulateSeman(
-            List<List<int>> sequence, SemanOptimizationTarget target, int tpDemand, CancellationToken token)
+        internal async Task<(double? Fitness, List<int> UbCounts)> SimulateSeman(
+            List<List<int>> sequence, SemanOptimizationTarget target, int tpDemand, bool requireStrictSwitches, CancellationToken token)
         {
-            var requests = CreateSemanRequests(sequence, target, tpDemand);
+            var requests = CreateSemanRequests(sequence, target, tpDemand, requireStrictSwitches);
             var results = await Send(requests, token).ConfigureAwait(false);
             return ReadSemanFitness(requests, results);
         }
 
-        private JArray CreateSemanRequests(List<List<int>> sequence, SemanOptimizationTarget target, int tpDemand)
+        private JArray CreateSemanRequests(List<List<int>> sequence, SemanOptimizationTarget target, int tpDemand, bool requireStrictSwitches)
         {
             var candidate = (JObject)request.DeepClone();
+            candidate["RequireStrictSwitches"] = requireStrictSwitches;
             candidate["SemanUBExecTimeList"] = JArray.FromObject(sequence);
             candidate["OptimizationTarget"] = (int)target;
             candidate["OptimizationTpDemand"] = tpDemand;
@@ -268,12 +269,13 @@ namespace PCRCaculator
             return samples;
         }
 
-        private static (double Fitness, List<int> UbCounts) ReadSemanFitness(
+        private static (double? Fitness, List<int> UbCounts) ReadSemanFitness(
             JArray requests, BattleSimulationResponse[] results)
         {
             if (results.Length != requests.Count)
                 throw new InvalidOperationException("脱机模拟返回的结果数量不符。");
 
+            bool requireStrictSwitches = requests[0].Value<bool>("RequireStrictSwitches");
             for (int i = 0; i < results.Length; i++)
             {
                 var result = results[i];
@@ -281,13 +283,16 @@ namespace PCRCaculator
                     throw new InvalidOperationException(result?.Message ?? "脱机模拟未返回结果。");
                 if (!result.OptimizationFitness.HasValue || result.SemanUBNum == null || result.SemanUBNum.Count != 5)
                     throw new InvalidOperationException("脱机模拟程序不支持自动优化，请更新 server 程序。");
+                if (requireStrictSwitches && result.StrictSwitchWindows == null)
+                    throw new InvalidOperationException("脱机模拟程序不支持无目押，请更新 server 程序。");
                 if (requests.Count > 1 && result.CurrentSeed != (int)requests[i]["Settings"]["RandomSeed"])
                     throw new InvalidOperationException("脱机模拟返回的随机种子与请求不符。");
             }
 
-            var fitness = results.Average(result => (double)result.OptimizationFitness.Value);
             var ubCounts = Enumerable.Range(0, 5).Select(lane => results.Max(result => result.SemanUBNum[lane])).ToList();
-            return (fitness, ubCounts);
+            if (requireStrictSwitches && BattleSimulationResponse.CommonSwitchWindows(results).Count == 0)
+                return (null, ubCounts);
+            return (results.Average(result => (double)result.OptimizationFitness.Value), ubCounts);
         }
 
         private async Task<BattleSimulationResponse[]> Send(JArray requests, CancellationToken token)

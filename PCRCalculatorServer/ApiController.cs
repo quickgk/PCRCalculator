@@ -139,7 +139,8 @@ namespace PCRCalculatorServer
                         TeamSkill = GuildManager.Instance.GetFinalTeamSkillNodeDescription(),
                         Result = battleResult,
                         OnceResult = onceResult,
-                        OptimizationFitness = GetOptimizationFitness(request)
+                        OptimizationFitness = GetOptimizationFitness(request),
+                        StrictSwitchWindows = BattleManager.Instance.StrictSwitchWindows
                     };
 
                     if (request.IsGuildBattle && request.IsSemanMode)
@@ -278,6 +279,8 @@ namespace PCRCalculatorServer
                     Result = first.Result,
                     OnceResult = first.OnceResult,
                     OptimizationFitness = first.OptimizationFitness,
+                    StrictSwitchWindows = allSuccess && first.StrictSwitchWindows != null
+                        ? BattleSimulationResponse.CommonSwitchWindows(runs) : null,
                     ResultList = runs.Select(r => r?.Result ?? first.Result).ToList(),
                     BattleFramesList = runs.Select(r => r?.BattleFrames ?? first.BattleFrames).ToList(),
                     CurrentSeedList = runs.Select(r => r?.CurrentSeed ?? first.CurrentSeed).ToList()

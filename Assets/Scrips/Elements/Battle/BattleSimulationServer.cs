@@ -242,7 +242,30 @@ namespace Elements.Battle
         public List<int> CurrentSeedList { get; set; }
         public OnceResultData OnceResult { get; set; }
         public long? OptimizationFitness { get; set; }
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+#if ENABLE_THREADING
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+#endif
+        public Dictionary<int, ulong> StrictSwitchWindows { get; set; }
         public BattleResponseValidationData Validation { get; set; }
+
+        // The opening and each actor's nth UB must admit the same switch setting in every run where that anchor occurs.
+        internal static Dictionary<int, ulong> CommonSwitchWindows(IEnumerable<BattleSimulationResponse> runs)
+        {
+            var common = new Dictionary<int, ulong>();
+            foreach (var run in runs)
+            {
+                var windows = run.StrictSwitchWindows;
+                if (!windows.ContainsKey(BattleManager.StrictSwitchOpeningKey)) return new Dictionary<int, ulong>();
+                foreach (var window in windows)
+                {
+                    ulong choices = common.TryGetValue(window.Key, out var previous) ? previous & window.Value : window.Value;
+                    if (choices == 0) return new Dictionary<int, ulong>();
+                    common[window.Key] = choices;
+                }
+            }
+            return common;
+        }
     }
 
     public class BattleTask
@@ -302,6 +325,7 @@ namespace Elements.Battle
         public List<int> ActionProgressFrames { get; set; }
         public SemanOptimizationTarget OptimizationTarget { get; set; }
         public int OptimizationTpDemand { get; set; }
+        public bool RequireStrictSwitches { get; set; }
 
         public BattleSimulationRequest DeepClone()
         {
@@ -310,6 +334,7 @@ namespace Elements.Battle
                 CalcStats = this.CalcStats,
                 OptimizationTarget = this.OptimizationTarget,
                 OptimizationTpDemand = this.OptimizationTpDemand,
+                RequireStrictSwitches = this.RequireStrictSwitches,
                 BattleTime = this.BattleTime,
                 RepeatCount = 1,
                 ActionProgressFrames = this.ActionProgressFrames?.ToList(),
@@ -807,6 +832,7 @@ namespace Elements.Battle
                             Success = true,
                             Message = "战斗模拟完成",
                             Stats = battleStats.NeedsActionProgressSnapshots() ? battleStats.ToBattleStatsData() : null,
+                            StrictSwitchWindows = BattleManager.Instance.StrictSwitchWindows,
                             BattleFrames = battleFrames,
                             CurrentSeed = currentSeed,
                             TalentLevel = GuildManager.Instance.GetTalentLevelDescription(),

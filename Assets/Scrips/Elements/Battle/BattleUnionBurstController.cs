@@ -19,24 +19,22 @@ namespace Elements.Battle
         {
             if (battleManager.GetIsPlayCutin() || battleManager.GameState == eBattleGameState.NEXT_WAVE_PROCESS)
                 return;
-            bool flag = false;
-
+            bool strict = battleManager.StrictSwitchFeasible;
+            ulong choices = ulong.MaxValue;
 #if !NO_CRIT_EVENT
+            int readyMask = 0, idleMask = 0, firedMask = 0;
             foreach (var unitCtrl in battleManager.UnitList)
-            {
                 unitCtrl.skillReleased = false;
-            }
-
-            // Only the units actually tested before the winner constrain this input.
-            int slot = -1, readyMask = 0, idleMask = 0, firedMask = 0;
-            foreach (var unitCtrl in battleManager.UnitList)
+#endif
+            // Only the units tested up to and including the winner constrain this input.
+            UnitCtrl winner = null;
+            for (int slot = 0; slot < battleManager.UnitList.Count; slot++)
             {
-                ++slot;
-                if (unitCtrl.UnionBurstSkillId != 0)
-                    unitCtrl.UpdateSkillTarget();
-                else continue;
-
+                var unitCtrl = battleManager.UnitList[slot];
+                if (unitCtrl.UnionBurstSkillId == 0) continue;
+                unitCtrl.UpdateSkillTarget();
                 var ready = unitCtrl.JudgeSkillReadyAndIsMyTurn();
+#if !NO_CRIT_EVENT
                 int bit = 0;
                 if (ready && slot < 5 && !unitCtrl.IsOther && !unitCtrl.IsSummonOrPhantom)
                 {
@@ -44,12 +42,14 @@ namespace Elements.Battle
                     readyMask |= bit;
                     if (unitCtrl.CurrentState == UnitCtrl.ActionState.IDLE) idleMask |= bit;
                 }
+#endif
                 bool hasCurrentFrameAutoPoint = unitCtrl.critPoint?.frame == BattleHeaderController.CurrentFrameCount &&
                                                 unitCtrl.critPoint.description2 == "AUTO";
                 if (ready && !unitCtrl.lastCanReleaseSkill)
                 {
                     if (hasCurrentFrameAutoPoint)
                         unitCtrl.critPoint.hasRepeatedPressCandidate = true;
+#if !NO_CRIT_EVENT
                     else
                         unitCtrl.critPoint = new UnitCtrl.CritPoint
                         {
@@ -57,116 +57,72 @@ namespace Elements.Battle
                             description2 = "连点",
                             priority = UnitCtrl.eCritPointPriority.FullEnergy
                         };
+#endif
                 }
                 unitCtrl.lastCanReleaseSkill = ready;
-
-                if (unitCtrl.IsAutoOrUbExecTrying() && ready)
+#if NO_CRIT_EVENT
+                bool trying = ready && unitCtrl.IsAutoOrUbExecTrying();
+#else
+                bool trying = unitCtrl.IsAutoOrUbExecTrying() && ready;
+#endif
+                if (strict && ready)
+                {
+                    ulong pressed = battleManager.StrictSwitchPressedStates(unitCtrl, slot);
+                    choices &= trying ? pressed : ~pressed;
+                }
+                if (trying)
                 {
                     unitCtrl.SetDirectionAuto();
                     unitCtrl.UpdateSkillTarget();
-                    if (unitCtrl.IsAutoOrUbExecTrying() && unitCtrl.JudgeSkillReadyAndIsMyTurn())
+#if NO_CRIT_EVENT
+                    bool stillReady = unitCtrl.JudgeSkillReadyAndIsMyTurn();
+                    bool accepted = stillReady && unitCtrl.IsAutoOrUbExecTrying();
+#else
+                    bool stillTrying = unitCtrl.IsAutoOrUbExecTrying();
+                    bool stillReady = (stillTrying || strict) && unitCtrl.JudgeSkillReadyAndIsMyTurn();
+                    bool accepted = stillTrying && stillReady;
+#endif
+                    // A press can turn the unit even when the second readiness check vetoes the cast.
+                    if (strict && stillReady)
+                    {
+                        ulong pressed = battleManager.StrictSwitchPressedStates(unitCtrl, slot);
+                        choices &= accepted ? pressed : ~pressed;
+                    }
+                    if (accepted)
                     {
                         unitCtrl.skillReleased = true;
                         battleManager.ChargeSkillTurn = eChargeSkillTurn.PLAYER;
-
-                        battleManager.HBDACBKGHIK = unitCtrl;
-                        //this.battleManager.UnitUiCtrl.UpdateUi();
-                        //if (!this.battleManager.IsDefenceReplayMode)
-                        // this.battleManager.UnitUiCtrl.PlaySkillOn(unitCtrl);
-                        unitCtrl.StartCutIn();
+                        battleManager.HBDACBKGHIK = winner = unitCtrl;
+#if !NO_CRIT_EVENT
                         firedMask = bit;
-                        flag = true;
+#endif
                         break;
                     }
                 }
             }
 
+            // The deciding sample belongs to the preceding interval, even if StartCutIn enters SKILL_1 synchronously.
+            if (strict && choices != ulong.MaxValue) battleManager.ConstrainStrictSwitches(choices);
+            winner?.StartCutIn();
+#if !NO_CRIT_EVENT
             if (readyMask != 0)
                 battleManager.switchSamples.Add((BattleHeaderController.CurrentFrameCount, battleManager.FrameCount, readyMask, idleMask, firedMask));
-
             var setStatus = new BattleManager.eSetStatus[5];
-
             for (int i = 0; i < 5; ++i) setStatus[i] = BattleManager.eSetStatus.MAY;
-
-            foreach (var unitCtrl in battleManager.UnitList)
-            {
-                unitCtrl.IsUbExecTrying = false;
-                if (unitCtrl.Index < 5 && unitCtrl.Index >= 0)
-                    if (unitCtrl.lastCanReleaseSkill)
-                    {
-                        setStatus[unitCtrl.Index] = unitCtrl.skillReleased ? BattleManager.eSetStatus.MUST : BattleManager.eSetStatus.MUST_NOT;
-                    }
-                    else
-                    {
-                        setStatus[unitCtrl.Index] = BattleManager.eSetStatus.MAY;
-                    }
-            }
-            
-            battleManager.setStatus.Add((BattleHeaderController.CurrentFrameCount, setStatus));
-            
-            if (flag)
-                return;
-            TryExecEnemyUnionBurst();
-            /*for (int DNGOJHOHHMF = 0; DNGOJHOHHMF < battleManager.GetEnemyCtrlLength(); ++DNGOJHOHHMF)
-            {
-                UnitCtrl enemyCtrl = battleManager.GetEnemyCtrl(DNGOJHOHHMF);
-                if (enemyCtrl.UnionBurstSkillId != 0)
-                    enemyCtrl.UpdateSkillTarget();
-                if (enemyCtrl.JudgeSkillReadyAndIsMyTurn() && enemyCtrl.CurrentState == UnitCtrl.ActionState.IDLE)
-                {
-                    enemyCtrl.SetDirectionAuto();
-                    enemyCtrl.UpdateSkillTarget();
-                    if (enemyCtrl.JudgeSkillReadyAndIsMyTurn() && enemyCtrl.CurrentState == UnitCtrl.ActionState.IDLE)
-                    {
-                        battleManager.ChargeSkillTurn = eChargeSkillTurn.ENEMY;
-                        //this.battleManager.UnitUiCtrl.UpdateUi();
-                        //if (this.battleManager.IsDefenceReplayMode)
-                        //  this.battleManager.UnitUiCtrl.PlaySkillOn(enemyCtrl);
-                        enemyCtrl.StartCutIn();
-                        break;
-                    }
-                }
-            }*/
-#else
-            foreach (var unitCtrl in battleManager.UnitList)
-            {
-                if (unitCtrl.UnionBurstSkillId != 0)
-                    unitCtrl.UpdateSkillTarget();
-                else
-                    continue;
-
-                var ready = unitCtrl.JudgeSkillReadyAndIsMyTurn();
-                bool hasCurrentFrameAutoPoint = unitCtrl.critPoint?.frame == BattleHeaderController.CurrentFrameCount &&
-                                                unitCtrl.critPoint.description2 == "AUTO";
-                if (ready && !unitCtrl.lastCanReleaseSkill && hasCurrentFrameAutoPoint)
-                    unitCtrl.critPoint.hasRepeatedPressCandidate = true;
-                unitCtrl.lastCanReleaseSkill = ready;
-                if (ready && unitCtrl.IsAutoOrUbExecTrying())
-                {
-                    unitCtrl.SetDirectionAuto();
-                    unitCtrl.UpdateSkillTarget();
-                    if (unitCtrl.JudgeSkillReadyAndIsMyTurn() && unitCtrl.IsAutoOrUbExecTrying())
-                    {
-                        unitCtrl.skillReleased = true;
-                        battleManager.ChargeSkillTurn = eChargeSkillTurn.PLAYER;
-
-                        battleManager.HBDACBKGHIK = unitCtrl;
-                        unitCtrl.StartCutIn();
-                        flag = true;
-                        break;
-                    }
-                }
-            }
-
-            foreach (var unitCtrl in battleManager.UnitList)
-            {
-                unitCtrl.IsUbExecTrying = false;
-            }
-
-            if (flag)
-                return;
-            TryExecEnemyUnionBurst();
 #endif
+            foreach (var unitCtrl in battleManager.UnitList)
+            {
+                unitCtrl.IsUbExecTrying = false;
+#if !NO_CRIT_EVENT
+                if (unitCtrl.Index < 5 && unitCtrl.Index >= 0)
+                    setStatus[unitCtrl.Index] = !unitCtrl.lastCanReleaseSkill ? BattleManager.eSetStatus.MAY :
+                        unitCtrl.skillReleased ? BattleManager.eSetStatus.MUST : BattleManager.eSetStatus.MUST_NOT;
+#endif
+            }
+#if !NO_CRIT_EVENT
+            battleManager.setStatus.Add((BattleHeaderController.CurrentFrameCount, setStatus));
+#endif
+            if (winner is null) TryExecEnemyUnionBurst();
         }
         public void TryExecEnemyUnionBurst()
         {
