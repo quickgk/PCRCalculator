@@ -19,7 +19,8 @@ namespace PCRCaculator
         private const int ExpectedDamageSampleCount = 5;
         private readonly OfflineServerSession server;
         private JObject request;
-        private List<int> expectedDamageSeeds;
+        private IReadOnlyList<int> expectedDamageSeeds;
+        private object expectedDamageSeedLock;
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private readonly CancellationToken taskToken;
         private int disposed;
@@ -206,93 +207,176 @@ namespace PCRCaculator
             expectedDamageSeeds = null;
         }
 
+        internal string FreezeStrictSwitchSetup(StrictSwitchBattleSetup setup)
+        {
+            request["StrictSwitchSetup"] = JObject.FromObject(setup);
+            return request.ToString(Formatting.None);
+        }
+
         public Task<BattleSimulationResponse[]> Simulate(int times)
         {
             return Send(new JArray(Enumerable.Range(0, times).Select(_ => request.DeepClone())), CancellationToken.None);
         }
 
-        internal async Task<(double? Fitness, List<int> UbCounts)> SimulateSeman(
-            List<List<int>> sequence, SemanOptimizationTarget target, int tpDemand, bool requireStrictSwitches, CancellationToken token)
+        internal static IReadOnlyList<int> CreateStrictSeedSet(GuildRandomData settings, SemanOptimizationTarget target)
         {
-            var requests = CreateSemanRequests(sequence, target, tpDemand, requireStrictSwitches);
-            var results = await Send(requests, token).ConfigureAwait(false);
-            return ReadSemanFitness(requests, results);
+            int? preferred = settings != null && settings.UseFixedRandomSeed ? settings.RandomSeed : (int?)null;
+            return CreateSeedSet(preferred, target == SemanOptimizationTarget.ExpectedDamage ? ExpectedDamageSampleCount : 1);
         }
 
-        private JArray CreateSemanRequests(List<List<int>> sequence, SemanOptimizationTarget target, int tpDemand, bool requireStrictSwitches)
+        internal IReadOnlyList<int> CreateStrictSeedSet(SemanOptimizationTarget target)
+        {
+            int? preferred = ConfiguredSeed(request["Settings"] as JObject);
+            return CreateSeedSet(preferred, target == SemanOptimizationTarget.ExpectedDamage ? ExpectedDamageSampleCount : 1);
+        }
+
+        private static int? ConfiguredSeed(JObject settings) =>
+            settings?.Value<bool>("UseFixedRandomSeed") == true ? settings.Value<int>("RandomSeed") : (int?)null;
+
+        private static IReadOnlyList<int> CreateSeedSet(int? preferred, int count)
+        {
+            var seeds = new List<int>(count);
+            var random = preferred.HasValue ? new System.Random(preferred.Value) : new System.Random();
+            if (preferred.HasValue) seeds.Add(preferred.Value);
+            while (seeds.Count < count)
+            {
+                int seed = random.Next();
+                if (!seeds.Contains(seed)) seeds.Add(seed);
+            }
+            return seeds.AsReadOnly();
+        }
+
+        internal async Task<(double? Fitness, List<int> UbCounts)> SimulateSeman(
+            List<List<int>> sequence, SemanOptimizationTarget target, int tpDemand, CancellationToken token)
+        {
+            var results = await EvaluateSeman(sequence, target, tpDemand, seeds: null, token: token).ConfigureAwait(false);
+            var ubCounts = Enumerable.Range(0, 5).Select(lane => results.Max(result => result.SemanUBNum[lane])).ToList();
+            return (results.Average(result => (double)result.OptimizationFitness.Value), ubCounts);
+        }
+
+        internal Task<BattleSimulationResponse[]> SimulateSemanDetailed(
+            List<List<int>> sequence, SemanOptimizationTarget target, int tpDemand, IReadOnlyList<int> seeds, CancellationToken token)
+        {
+            return EvaluateSeman(sequence, target, tpDemand, seeds, token);
+        }
+
+        private async Task<BattleSimulationResponse[]> EvaluateSeman(
+            List<List<int>> sequence, SemanOptimizationTarget target, int tpDemand,
+            IReadOnlyList<int> seeds, CancellationToken token)
+        {
+            bool capture = seeds != null;
+            var candidate = CreateOptimizationRequest(target, tpDemand);
+            candidate["SemanUBExecTimeList"] = JArray.FromObject(sequence);
+            candidate["IsSemanMode"] = true;
+            if (capture) candidate["CaptureStrictSwitchRun"] = true;
+            candidate["NeedOnceResult"] = capture;
+
+            if (!capture && target == SemanOptimizationTarget.ExpectedDamage)
+                seeds = LazyInitializer.EnsureInitialized(ref expectedDamageSeeds, ref expectedDamageSeedLock,
+                    () => CreateSeedSet(ConfiguredSeed(candidate["Settings"] as JObject), ExpectedDamageSampleCount));
+            var requests = seeds == null ? new JArray(candidate) : WithFixedSeeds(candidate, seeds);
+
+            var results = await Send(requests, token).ConfigureAwait(false);
+            ValidateOptimizationResults(requests, results, semantic: true);
+            return results;
+        }
+
+        internal async Task<BattleSimulationResponse[]> EvaluateOriginalStrictSwitches(
+            IReadOnlyList<int> seeds, SemanOptimizationTarget target, int tpDemand, CancellationToken token)
+        {
+            var candidate = CreateOptimizationRequest(target, tpDemand);
+            candidate["CaptureStrictSwitchRun"] = true;
+            candidate["NeedOnceResult"] = true;
+            var requests = WithFixedSeeds(candidate, seeds);
+            var results = await Send(requests, token).ConfigureAwait(false);
+            ValidateOptimizationResults(requests, results, semantic: false);
+            return results;
+        }
+
+        internal async Task<BattleSimulationResponse[]> ReplayStrictSwitches(
+            StrictSwitchInput input, IReadOnlyList<int> seeds, SemanOptimizationTarget target, int tpDemand, CancellationToken token)
+        {
+            if (input == null) throw new ArgumentNullException(nameof(input));
+            var fixedSeeds = seeds?.ToArray();
+            if (fixedSeeds == null || fixedSeeds.Length == 0 || fixedSeeds.Distinct().Count() != fixedSeeds.Length)
+                throw new ArgumentException("纯开关复核需要非空且不重复的固定种子清单。", nameof(seeds));
+
+            var candidate = CreateOptimizationRequest(target, tpDemand);
+            candidate["IsSemanMode"] = false;
+            candidate["UseSequenceUB"] = false;
+            candidate.Remove("SemanUBSequenceData");
+            candidate.Remove("SemanUBExecTimeList");
+            candidate.Remove("UBExecTimeList");
+            candidate["IsAutoMode"] = false;
+            candidate["IsSetMode"] = false;
+            candidate.Remove("SetToggles");
+            candidate["RequireStrictSwitches"] = false;
+            candidate["CaptureStrictSwitchRun"] = true;
+            candidate["StrictSwitchInput"] = JObject.FromObject(input);
+            candidate["NeedOnceResult"] = true;
+
+            var requests = WithFixedSeeds(candidate, fixedSeeds);
+            var results = await Send(requests, token).ConfigureAwait(false);
+            ValidateOptimizationResults(requests, results, semantic: false);
+            return results;
+        }
+
+        private JObject CreateOptimizationRequest(SemanOptimizationTarget target, int tpDemand)
         {
             var candidate = (JObject)request.DeepClone();
-            candidate["RequireStrictSwitches"] = requireStrictSwitches;
-            candidate["SemanUBExecTimeList"] = JArray.FromObject(sequence);
-            candidate["OptimizationTarget"] = (int)target;
+            // Sample actual outcomes, not the server's symbolic expectation.
+            candidate["OptimizationTarget"] = (int)(target == SemanOptimizationTarget.ExpectedDamage
+                ? SemanOptimizationTarget.RealDamage : target);
             candidate["OptimizationTpDemand"] = tpDemand;
-            candidate["IsSemanMode"] = true;
-            candidate["NeedOnceResult"] = false;
-            if (target != SemanOptimizationTarget.ExpectedDamage)
-                return new JArray(candidate);
+            candidate["RepeatCount"] = 1;
+            return candidate;
+        }
 
-            // Use the same distinct seeds for every candidate so their scores are comparable.
-            if (!(candidate["Settings"] is JObject settings))
-            {
-                settings = JObject.FromObject(new GuildRandomData());
-                candidate["Settings"] = settings;
-            }
-            if (expectedDamageSeeds == null)
-            {
-                expectedDamageSeeds = new List<int>(ExpectedDamageSampleCount);
-                var random = new System.Random();
-                if (settings.Value<bool>("UseFixedRandomSeed"))
-                {
-                    int seed = settings.Value<int>("RandomSeed");
-                    expectedDamageSeeds.Add(seed);
-                    random = new System.Random(seed);
-                }
-
-                while (expectedDamageSeeds.Count < ExpectedDamageSampleCount)
-                {
-                    int seed = random.Next();
-                    if (!expectedDamageSeeds.Contains(seed))
-                        expectedDamageSeeds.Add(seed);
-                }
-            }
-
-            // Average the actual outcomes instead of asking the server for symbolic expectation.
-            candidate["OptimizationTarget"] = (int)SemanOptimizationTarget.RealDamage;
+        private static JArray WithFixedSeeds(JObject candidate, IEnumerable<int> seeds)
+        {
             var samples = new JArray();
-            foreach (int seed in expectedDamageSeeds)
+            foreach (int seed in seeds)
             {
                 var sample = (JObject)candidate.DeepClone();
-                sample["Settings"]["UseFixedRandomSeed"] = true;
-                sample["Settings"]["RandomSeed"] = seed;
+                if (!(sample["Settings"] is JObject settings))
+                {
+                    settings = JObject.FromObject(new GuildRandomData());
+                    sample["Settings"] = settings;
+                }
+                settings["UseFixedRandomSeed"] = true;
+                settings["RandomSeed"] = seed;
                 samples.Add(sample);
             }
             return samples;
         }
 
-        private static (double? Fitness, List<int> UbCounts) ReadSemanFitness(
-            JArray requests, BattleSimulationResponse[] results)
+        private static void ValidateOptimizationResults(JArray requests, BattleSimulationResponse[] results, bool semantic)
         {
-            if (results.Length != requests.Count)
+            if (requests.Count == 0 || results.Length != requests.Count)
                 throw new InvalidOperationException("脱机模拟返回的结果数量不符。");
 
-            bool requireStrictSwitches = requests[0].Value<bool>("RequireStrictSwitches");
             for (int i = 0; i < results.Length; i++)
             {
                 var result = results[i];
+                var sample = (JObject)requests[i];
                 if (result == null || !result.Success)
                     throw new InvalidOperationException(result?.Message ?? "脱机模拟未返回结果。");
-                if (!result.OptimizationFitness.HasValue || result.SemanUBNum == null || result.SemanUBNum.Count != 5)
+                if (!result.OptimizationFitness.HasValue || (semantic && result.SemanUBNum?.Count != 5))
                     throw new InvalidOperationException("脱机模拟程序不支持自动优化，请更新 server 程序。");
-                if (requireStrictSwitches && result.StrictSwitchWindows == null)
-                    throw new InvalidOperationException("脱机模拟程序不支持无目押，请更新 server 程序。");
-                if (requests.Count > 1 && result.CurrentSeed != (int)requests[i]["Settings"]["RandomSeed"])
-                    throw new InvalidOperationException("脱机模拟返回的随机种子与请求不符。");
+                var settings = sample["Settings"] as JObject;
+                int? seed = ConfiguredSeed(settings);
+                if (seed.HasValue && (!result.HasCurrentSeed || result.CurrentSeed != seed.Value))
+                    throw new InvalidOperationException("脱机模拟未返回匹配请求的随机种子。");
+                if (sample.Value<bool>("CaptureStrictSwitchRun"))
+                {
+                    if (result.StrictSwitchRun == null || result.OnceResult == null)
+                        throw new InvalidOperationException("脱机模拟缺少请求的无目押验证数据，请更新 server 程序。");
+                    if (result.StrictSwitchRun.Version != StrictSwitchRun.ProtocolVersion)
+                        throw new InvalidOperationException("脱机模拟的无目押验证协议版本不符，请更新 server 程序。");
+                    if (!result.HasCurrentSeed || result.StrictSwitchRun.Seed != result.CurrentSeed)
+                        throw new InvalidOperationException("脱机模拟验证数据的随机种子与单场结果不符。");
+                }
             }
-
-            var ubCounts = Enumerable.Range(0, 5).Select(lane => results.Max(result => result.SemanUBNum[lane])).ToList();
-            if (requireStrictSwitches && BattleSimulationResponse.CommonSwitchWindows(results).Count == 0)
-                return (null, ubCounts);
-            return (results.Average(result => (double)result.OptimizationFitness.Value), ubCounts);
         }
 
         private async Task<BattleSimulationResponse[]> Send(JArray requests, CancellationToken token)

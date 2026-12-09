@@ -406,8 +406,15 @@ namespace Elements
                 tempData.CreateAllUnitParameters();
                 // tempData.SettingData = GuildManager.StaticsettingData; // TODO fix setting
             }
+#if UNITY_5_3_OR_NEWER
+            if (tempData.isGuildBattle && mainManager.GuildBattleData.strictSwitchReplay is GuildStrictSwitchArtifact imported)
+            {
+                StartCoroutine(ReplayImportedStrictSwitch(imported));
+                return;
+            }
+#endif
             unitCount.Clear();
-            BattleManager.Instance.Init(this);
+            BattleManager.Instance.Init(this, captureStrictSwitchRun: ShouldRecordGuildSwitches());
             BattleManager.Instance.semanubmanager.Disable();
 
             if (mainManager.IsGuildBattle && tempData.importedAxis == null)
@@ -510,9 +517,9 @@ namespace Elements
             unitCount.Clear();
             BattleHeaderController.Instance.ReStart();
             BattleUIManager.Instance.ReStart();
-            staticBattleManager.Init(this);
+            staticBattleManager.Init(this, captureStrictSwitchRun: ShouldRecordGuildSwitches(), strictSwitchInput: tempData.strictSwitchInput);
             BattleManager.Instance.semanubmanager.Disable();
-            if (!tempData.isGuildBattle || tempData.importedAxis != null)
+            if (!tempData.isGuildBattle || tempData.importedAxis != null || tempData.strictSwitchInput != null)
             {
                 BattleManager.Instance.ubmanager.SetUbExec(null, 0);
                 return;
@@ -529,11 +536,89 @@ namespace Elements
             }
         }
 
+        private bool ShouldRecordGuildSwitches()
+        {
+#if UNITY_5_3_OR_NEWER
+            return tempData.strictSwitchEvaluation || (tempData.isGuildBattle && tempData.importedAxis == null &&
+                !IsGAUbMode && !mainManager.AutoCalculatorData.isCalculating);
+#else
+            return false;
+#endif
+        }
+
+#if UNITY_5_3_OR_NEWER
+        private Action onStrictSwitchFinished;
+
+        private IEnumerator ReplayImportedStrictSwitch(GuildStrictSwitchArtifact artifact)
+        {
+            yield return null;
+            VerifyImportedStrictSwitch(artifact);
+        }
+
+        private async void VerifyImportedStrictSwitch(GuildStrictSwitchArtifact artifact)
+        {
+            try
+            {
+                using var remote = artifact.Offline ? new RemoteSimulator() : null;
+                remote?.CreateRequest(mainManager.GuildBattleData);
+                SemanUBFitness score = artifact.Target switch
+                {
+                    SemanOptimizationTarget.PhysicalAttack => new SemanUBPhysicAtkFitness(artifact.TpDemand),
+                    SemanOptimizationTarget.MagicAttack => new SemanUBMagicAtkFitness(artifact.TpDemand),
+                    _ => new SemanUBRealDamageFitness(),
+                };
+                var session = new GuildStrictSwitchSession(this, artifact.Target, artifact.TpDemand, artifact.Skipping,
+                    remote, score.GetFitness, artifact.Seeds);
+                await session.VerifyArtifact(artifact, destroyCancellationToken);
+                if (!session.IsCurrent()) throw new InvalidOperationException("队伍或战斗配置已变更。");
+                mainManager.WindowConfigMessage($"已通过 {artifact.Seeds.Length} 个种子的纯开关复核。",
+                    artifact.Offline ? (SystemWindowMessage.configDelegate)BattleUIManager.Instance.ExitButton2 : null);
+            }
+            catch (Exception ex)
+            {
+                if (this != null)
+                    mainManager.WindowConfigMessage("开关轴未复核：" + ex.GetBaseException().Message, BattleUIManager.Instance.ExitButton2);
+            }
+        }
+
+        internal void RestartStrictSwitchRun(TempData setup, bool auto, bool set, bool semantic, Action onFinished)
+        {
+            if (setup.strictSwitchInput?.HoldUnlistedForSearch == true)
+            {
+                var previous = tempData;
+                var modes = (IsAutoMode, IsSetMode, IsSemanMode);
+                var completed = onFinished;
+                onFinished = () =>
+                {
+                    completed();
+                    tempData = previous;
+                    (IsAutoMode, IsSetMode, IsSemanMode) = modes;
+                };
+            }
+            tempData = setup;
+            stopFrame = -1;
+            IsAutoMode = setup.strictSwitchInput == null && auto;
+            IsSetMode = setup.strictSwitchInput == null && set;
+            IsSemanMode = setup.strictSwitchInput == null && semantic;
+            onStrictSwitchFinished = onFinished;
+            ReStart(false);
+        }
+#endif
+
         // Start battle using parameters from server request, do not rely on MainManager
         public void StartByServer(Elements.Battle.BattleSimulationRequest req)
         {
             if (req?.PlayerList == null || req.PlayerList.Count == 0)
                 throw new ArgumentException("战斗请求必须包含至少一名我方角色。", nameof(req));
+
+            var switchInput = req.StrictSwitchInput;
+            var switchSetup = req.RequireStrictSwitches || req.NeedsStrictSwitchRun ? req.StrictSwitchSetup : null;
+            if (switchInput != null && (!req.IsGuildBattle || req.Settings?.UseFixedRandomSeed != true ||
+                req.IsAutoMode || req.IsSetMode || req.IsSemanMode || req.UseSequenceUB || req.SetToggles?.Count > 0 ||
+                req.UBExecTimeList?.Any(lane => lane?.Count > 0) == true ||
+                req.SemanUBExecTimeList?.Any(lane => lane?.Count > 0) == true || req.SemanUBSequenceData?.Count > 0 ||
+                !switchInput.HasValidStates()))
+                throw new ArgumentException("纯开关回放须使用固定种子和有效的开关策略，且不能同时使用旧轴或 SET/AUTO 初值。", nameof(req));
 
             BattleManager.Instance.semanubmanager.Disable();
             stopFrame = -1;
@@ -671,11 +756,22 @@ namespace Elements
                 tempData.SemanUBExecTimeList = req.SemanUBExecTimeList;
                 tempData.SemanUBSequenceData = req.SemanUBSequenceData;
                 tempData.useSequenceUB = req.UseSequenceUB;
-                // tempData.isGuildEnemyViolent = mainManager.GuildBattleData.SettingData.GetCurrentPlayerGroup().isViolent;
+                if (switchSetup != null)
+                {
+                    tempData.strictSwitchOpeningHp = switchSetup.OpeningHp;
+                    tempData.strictSwitchOpeningTp = switchSetup.OpeningTp;
+                    tempData.isGuildEnemyViolent = switchSetup.Violent;
+                }
                 tempData.tryCount = 9999;
                 tempData.SettingData = new();
                 tempData.SettingData.limitTime = req.BattleTime;
-                tempData.CreateAllUnitParameters(GuildPlayerGroupData.LogBarrierType.FullBarrier);
+                if (switchSetup?.BossCurrentHp > 0 && !switchSetup.Violent)
+                {
+                    var group = tempData.SettingData.GetCurrentPlayerGroup();
+                    group.usePlayerSettingHP = true;
+                    group.playerSetingHP = switchSetup.BossCurrentHp;
+                }
+                tempData.CreateAllUnitParameters(switchSetup?.LogBarrier ?? GuildPlayerGroupData.LogBarrierType.FullBarrier);
             }
             else
             {
@@ -718,12 +814,10 @@ namespace Elements
             unitCount.Clear();
             BattleHeaderController.Instance.ReStart();
             BattleUIManager.Instance.ReStart();
-            StageServerSetState(req.IsGuildBattle, req.IsSetMode, req.SetToggles);
-            staticBattleManager.Init(this);
-            if (req.RequireStrictSwitches)
-                staticBattleManager.BeginStrictSwitchValidation();
+            StageServerSetState(req.IsGuildBattle && switchInput == null, req.IsSetMode, req.SetToggles);
+            staticBattleManager.Init(this, req.RequireStrictSwitches, req.NeedsStrictSwitchRun, switchInput);
 
-            if (req.IsGuildBattle)
+            if (req.IsGuildBattle && switchInput == null)
             {
                 if (req.IsSemanMode)
                 {
@@ -897,7 +991,7 @@ namespace Elements
         }
         public void TryingExecUB(int playerIdx)
         {
-            if (playerIdx < playerUnitCtrl.Count)
+            if (!BattleManager.Instance.IsPureSwitchReplay && playerIdx < playerUnitCtrl.Count)
             {
                 playerUnitCtrl[playerIdx].IsUbExecTrying = true;
             }
@@ -1351,6 +1445,16 @@ namespace Elements
         public bool isBattleFinish = false;
         public void OnBattleFinished(int result)//1-lose,2-timeover
         {
+#if UNITY_5_3_OR_NEWER
+            if (onStrictSwitchFinished != null)
+            {
+                var completed = onStrictSwitchFinished;
+                onStrictSwitchFinished = null;
+                isBattleFinish = true;
+                completed();
+                return;
+            }
+#endif
             if (IsGAUbMode)
             {
                 isGAEvaluateFinished = true;
@@ -1421,6 +1525,40 @@ namespace Elements
         public GuildAxisPlan importedAxis;
         internal int importedAxisSlot;
         internal GuildPlayerGroupData recordedAxisTeam;
+        internal StrictSwitchInput strictSwitchInput;
+        internal bool strictSwitchEvaluation;
+        internal string strictSwitchOpeningHp, strictSwitchOpeningTp;
+
+        internal TempData FreezeStrictSwitchSource()
+        {
+            var copy = (TempData)MemberwiseClone();
+            copy.UBExecTimeList = UBExecTimeList?.Select(lane => lane?.ToList()).ToList();
+            copy.SemanUBExecTimeList = SemanUBExecTimeList?.Select(lane => lane?.ToList()).ToList();
+            copy.SemanUBSequenceData = SemanUBSequenceData?.ToList();
+            return copy;
+        }
+
+        internal TempData WithStrictSwitches(GuildRandomData settings, string hp, string tp, bool skip,
+            List<List<int>> sequence, StrictSwitchInput input)
+        {
+            var copy = (TempData)MemberwiseClone();
+            copy.strictSwitchEvaluation = true;
+            copy.strictSwitchInput = input;
+            copy.strictSwitchOpeningHp = hp;
+            copy.strictSwitchOpeningTp = tp;
+            copy.randomData = settings;
+            copy.skipping = skip;
+            if (sequence != null) copy.SemanUBExecTimeList = sequence;
+            if (input != null)
+            {
+                copy.importedAxis = null;
+                copy.UBExecTimeList = null;
+                copy.SemanUBExecTimeList = null;
+                copy.SemanUBSequenceData = null;
+                copy.useSequenceUB = false;
+            }
+            return copy;
+        }
         internal GuildPlayerGroupData ResultTeam => recordedAxisTeam ?? SettingData.GetCurrentPlayerGroup();
         public List<List<UnitParameter>> AllUnitParameters;
         public List<UnitParameter> PlayerParameters;

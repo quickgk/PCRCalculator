@@ -19,7 +19,7 @@ namespace Elements.Battle
         {
             if (battleManager.GetIsPlayCutin() || battleManager.GameState == eBattleGameState.NEXT_WAVE_PROCESS)
                 return;
-            bool strict = battleManager.StrictSwitchFeasible;
+            bool strict = battleManager.CollectingStrictSwitches;
             ulong choices = ulong.MaxValue;
 #if !NO_CRIT_EVENT
             int readyMask = 0, idleMask = 0, firedMask = 0;
@@ -67,7 +67,7 @@ namespace Elements.Battle
 #endif
                 if (strict && ready)
                 {
-                    ulong pressed = battleManager.StrictSwitchPressedStates(unitCtrl, slot);
+                    ulong pressed = battleManager.StrictSwitchPressedStates(unitCtrl);
                     choices &= trying ? pressed : ~pressed;
                 }
                 if (trying)
@@ -79,15 +79,16 @@ namespace Elements.Battle
                     bool accepted = stillReady && unitCtrl.IsAutoOrUbExecTrying();
 #else
                     bool stillTrying = unitCtrl.IsAutoOrUbExecTrying();
-                    bool stillReady = (stillTrying || strict) && unitCtrl.JudgeSkillReadyAndIsMyTurn();
-                    bool accepted = stillTrying && stillReady;
+                    bool accepted = stillTrying && unitCtrl.JudgeSkillReadyAndIsMyTurn();
 #endif
                     // A press can turn the unit even when the second readiness check vetoes the cast.
+#if NO_CRIT_EVENT
                     if (strict && stillReady)
-                    {
-                        ulong pressed = battleManager.StrictSwitchPressedStates(unitCtrl, slot);
-                        choices &= accepted ? pressed : ~pressed;
-                    }
+                        choices &= accepted ? battleManager.StrictSwitchPressedStates(unitCtrl) : ~battleManager.StrictSwitchPressedStates(unitCtrl);
+#else
+                    if (strict)
+                        choices &= stillTrying ? battleManager.StrictSwitchPressedStates(unitCtrl) : ~battleManager.StrictSwitchPressedStates(unitCtrl);
+#endif
                     if (accepted)
                     {
                         unitCtrl.skillReleased = true;

@@ -1,4 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
+// Decompiled with JetBrains decompiler
 // Type: Elements.UnitActionController
 // Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
 // MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
@@ -1095,7 +1095,7 @@ namespace Elements
             }
             if (skillId == Owner.UnionBurstSkillId)
             {
-                battleManager.SetSkillExeScreen(Owner, skill.BlackOutTime, skill.BlackoutColor, skill.BlackoutEndWithMotion || skill.IsPrincessForm);
+                battleManager.SetSkillExeScreen(Owner, skill.BlackOutTime, skill.BlackoutColor, skill.BlackoutEndWithMotion || skill.IsPrincessForm, ubScreen: true);
                 if (Owner.IsPlayerUnit)
                 {
                     flag = true;

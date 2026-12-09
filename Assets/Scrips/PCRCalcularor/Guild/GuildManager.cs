@@ -1661,10 +1661,12 @@ namespace PCRCaculator.Guild
             MyGameCtrl.Instance.ReStart();
         }
 
-        public GuildBattleData GetBattleData(bool skipping)
+        public GuildBattleData GetBattleData(bool skipping) => GetBattleData(skipping, true);
+
+        private GuildBattleData GetBattleData(bool skipping, bool saveSelection)
         {
-            var group = SyncSequenceUBToggleToSetting();
-            SaveDataToJson();
+            var group = saveSelection ? SyncSequenceUBToggleToSetting() : SettingData.GetCurrentPlayerGroup();
+            if (saveSelection) SaveDataToJson();
             GuildBattleData battleData = new GuildBattleData();
             battleData.skipping = skipping;
             battleData.players = SettingData.GetCurrentPlayerData();
@@ -2549,9 +2551,27 @@ namespace PCRCaculator.Guild
                 //MainManager.Instance.WindowConfigMessage("在做了", null, null);
             if (ExcelHelper.ExcelHelper.ReadExcelTimeLineData(out GuildTimelineData guildTimelineData,()=> { LoadDataFromexcel_failed(); }))
             {
-                MainManager.Instance.WindowConfigMessage("从EXCEL导入的阵容将替换掉当前阵容，是否继续？", () => { LoadDataFromExcel_0(guildTimelineData); });
+                ConfirmExcelImport(guildTimelineData);
             }
         }
+        private void ConfirmExcelImport(GuildTimelineData timeline)
+        {
+#if UNITY_5_3_OR_NEWER
+            if (timeline.StrictSwitchArtifact is GuildStrictSwitchArtifact artifact)
+            {
+                MainManager.Instance.WindowConfigMessage("用当前阵容和战斗配置复核这个开关轴？不会覆盖现有轴。", () =>
+                {
+                    if (!CheckBattlePlayerSelection()) return;
+                    var launch = GetBattleData(artifact.Skipping, false);
+                    launch.strictSwitchReplay = artifact;
+                    MainManager.Instance.ChangeSceneToBalttle(launch);
+                });
+                return;
+            }
+#endif
+            MainManager.Instance.WindowConfigMessage("从EXCEL导入的阵容将替换掉当前阵容，是否继续？", () => LoadDataFromExcel_0(timeline));
+        }
+
         private void LoadDataFromexcel_failed()
         {
             GameObject a = Instantiate(guildDataInportPannel);
@@ -2581,7 +2601,7 @@ namespace PCRCaculator.Guild
             {
                 string jsonStr = MainManager.DecryptDES(dataStr);
                 GuildTimelineData guildTimelineData = JsonConvert.DeserializeObject<GuildTimelineData>(jsonStr);
-                MainManager.Instance.WindowConfigMessage("从EXCEL导入的阵容将替换掉当前阵容，是否继续？", () => { LoadDataFromExcel_0(guildTimelineData); });
+                ConfirmExcelImport(guildTimelineData);
 
             }
             catch(Exception e)
@@ -2923,7 +2943,7 @@ namespace PCRCaculator.Guild
         {
             if (ExcelHelper.ExcelHelper.ReadExcelTimeLineData(out GuildTimelineData guildTimelineData, () => { LoadDataFromexcel_failed(); },filePath))
             {
-                MainManager.Instance.WindowConfigMessage("从EXCEL导入的阵容将替换掉当前阵容，是否继续？", () => { LoadDataFromExcel_0(guildTimelineData); });
+                ConfirmExcelImport(guildTimelineData);
             }
         }
 

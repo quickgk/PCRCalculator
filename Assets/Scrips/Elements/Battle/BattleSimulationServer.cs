@@ -231,7 +231,18 @@ namespace Elements.Battle
         public BattleStatsData Stats { get; set; }
         // public float RemainingTime { get; set; }
         public int BattleFrames { get; set; }
-        public int CurrentSeed { get; set; }
+        private int currentSeed;
+        public int CurrentSeed
+        {
+            get => currentSeed;
+            set
+            {
+                currentSeed = value;
+                HasCurrentSeed = true;
+            }
+        }
+        // A missing response field is not proof that the requested seed was 0.
+        internal bool HasCurrentSeed { get; private set; }
         public string TalentLevel { get; set; }
         public string TalentSkill { get; set; }
         public string TeamSkill { get; set; }
@@ -247,6 +258,11 @@ namespace Elements.Battle
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
 #endif
         public Dictionary<int, ulong> StrictSwitchWindows { get; set; }
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+#if ENABLE_THREADING
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+#endif
+        public StrictSwitchRun StrictSwitchRun { get; set; }
         public BattleResponseValidationData Validation { get; set; }
 
         // The opening and each actor's nth UB must admit the same switch setting in every run where that anchor occurs.
@@ -326,6 +342,19 @@ namespace Elements.Battle
         public SemanOptimizationTarget OptimizationTarget { get; set; }
         public int OptimizationTpDemand { get; set; }
         public bool RequireStrictSwitches { get; set; }
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+#if ENABLE_THREADING
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+#endif
+        public bool CaptureStrictSwitchRun { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+#if ENABLE_THREADING
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+#endif
+        public StrictSwitchInput StrictSwitchInput { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public StrictSwitchBattleSetup StrictSwitchSetup { get; set; }
+        internal bool NeedsStrictSwitchRun => CaptureStrictSwitchRun || StrictSwitchInput != null;
 
         public BattleSimulationRequest DeepClone()
         {
@@ -335,6 +364,22 @@ namespace Elements.Battle
                 OptimizationTarget = this.OptimizationTarget,
                 OptimizationTpDemand = this.OptimizationTpDemand,
                 RequireStrictSwitches = this.RequireStrictSwitches,
+                CaptureStrictSwitchRun = this.CaptureStrictSwitchRun,
+                StrictSwitchSetup = this.StrictSwitchSetup != null ? new StrictSwitchBattleSetup
+                {
+                    OpeningHp = this.StrictSwitchSetup.OpeningHp,
+                    OpeningTp = this.StrictSwitchSetup.OpeningTp,
+                    BossCurrentHp = this.StrictSwitchSetup.BossCurrentHp,
+                    Violent = this.StrictSwitchSetup.Violent,
+                    LogBarrier = this.StrictSwitchSetup.LogBarrier,
+                } : null,
+                StrictSwitchInput = this.StrictSwitchInput != null ? new StrictSwitchInput
+                {
+                    Binding = this.StrictSwitchInput.Binding?.ToArray(),
+                    HoldUnlistedForSearch = this.StrictSwitchInput.HoldUnlistedForSearch,
+                    SwitchMap = this.StrictSwitchInput.SwitchMap != null
+                        ? new Dictionary<int, byte>(this.StrictSwitchInput.SwitchMap) : null
+                } : null,
                 BattleTime = this.BattleTime,
                 RepeatCount = 1,
                 ActionProgressFrames = this.ActionProgressFrames?.ToList(),
@@ -832,7 +877,10 @@ namespace Elements.Battle
                             Success = true,
                             Message = "战斗模拟完成",
                             Stats = battleStats.NeedsActionProgressSnapshots() ? battleStats.ToBattleStatsData() : null,
-                            StrictSwitchWindows = BattleManager.Instance.StrictSwitchWindows,
+                            StrictSwitchWindows = task.Request.RequireStrictSwitches
+                                ? BattleManager.Instance.StrictSwitchWindows : null,
+                            StrictSwitchRun = task.Request.RepeatCount <= 1 && task.Request.NeedsStrictSwitchRun
+                                ? BattleManager.Instance.GetStrictSwitchRun(currentSeed) : null,
                             BattleFrames = battleFrames,
                             CurrentSeed = currentSeed,
                             TalentLevel = GuildManager.Instance.GetTalentLevelDescription(),

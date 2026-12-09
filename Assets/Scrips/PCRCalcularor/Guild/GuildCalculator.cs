@@ -1881,6 +1881,7 @@ namespace PCRCaculator.Guild
     /// </summary>
     public class GuildTimelineData
     {
+        internal GuildStrictSwitchArtifact StrictSwitchArtifact;
         //public GuildSettingData currentSettingData;
         public int currentRandomSeed;
         public GuildPlayerGroupData playerGroupData;

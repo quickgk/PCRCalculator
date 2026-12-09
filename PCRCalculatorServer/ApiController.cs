@@ -140,7 +140,11 @@ namespace PCRCalculatorServer
                         Result = battleResult,
                         OnceResult = onceResult,
                         OptimizationFitness = GetOptimizationFitness(request),
-                        StrictSwitchWindows = BattleManager.Instance.StrictSwitchWindows
+                        StrictSwitchWindows = request.RequireStrictSwitches
+                            ? BattleManager.Instance.StrictSwitchWindows : null,
+                        // The legacy repeat aggregate is not an individual run and cannot verify a strategy.
+                        StrictSwitchRun = groupSizes[requestMap[index]] == 1 && request.NeedsStrictSwitchRun
+                            ? BattleManager.Instance.GetStrictSwitchRun(currentSeed) : null
                     };
 
                     if (request.IsGuildBattle && request.IsSemanMode)

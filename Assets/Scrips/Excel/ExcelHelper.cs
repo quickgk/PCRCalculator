@@ -60,7 +60,7 @@ namespace ExcelHelper
     }
 #endif
 
-    public static class ExcelHelper// : MonoBehaviour
+    public static partial class ExcelHelper
     {
         public static Dictionary<int, UnitSkillTimeData> DataDic = new Dictionary<int, UnitSkillTimeData>();
         public static GuildTimelineData TimelineData;
@@ -290,83 +290,56 @@ namespace ExcelHelper
                     return ReadJsonTimeLineData(path, out guildTimelineData, failedAction);
                 }
                 
-                FileStream stream = null;
+                FileStream stream;
                 try
                 {
-                     stream = File.Open(path,FileMode.Open, FileAccess.Read,FileShare.Read);
-
+                    stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
                 }
-                catch (IOException e)
+                catch (IOException)
                 {
                     MainManager.Instance.WindowConfigMessage("读取错误，请保证excel文件没有被其他程序占用！", null);
                     guildTimelineData = new GuildTimelineData();
                     return false;
                 }
-                //IExcelDataReader excelReader = ExcelReaderFactory.CreateBinaryReader(stream);
-                using (IExcelDataReader excelReader = ExcelReaderFactory.CreateReader(stream))
+
+                string dataStr;
+                try
                 {
-                    //var result = excelReader.AsDataSet();
-                    //IExcelDataReader excelReader = ExcelReaderFactory.CreateOpenXmlReader(stream);
-                    //excelReader.Initialize(stream);
-                    /*do
+                    using (stream)
+                    using (IExcelDataReader excelReader = ExcelReaderFactory.CreateReader(stream))
                     {
-                        // sheet name
-                        Debug.Log(excelReader.Name);
-                        while (excelReader.Read())
+                        var strict = ReadStrictSwitchWorkbook(excelReader, out dataStr);
+                        if (strict != null)
                         {
-                            for (int i = 0; i < excelReader.FieldCount; i++)
-                            {
-                                string value = excelReader.IsDBNull(i) ? "" : excelReader.GetString(i);
-                                Debug.Log(value);
-                            }
-                        }
-                    } while (excelReader.NextResult());*/
-                    do
-                    {
-                        if (excelReader.Name == "savePage") break;
-                    } while (excelReader.NextResult());
-
-                    excelReader.Read();
-                    excelReader.Read();
-                    string dataStr = excelReader.GetString(0);
-
-
-                    if (dataStr != null && dataStr != "")
-                    {
-                        try
-                        {
-                            string jsonStr = MainManager.DecryptDES(dataStr);
-                            guildTimelineData = JsonConvert.DeserializeObject<GuildTimelineData>(jsonStr);
+                            guildTimelineData = new GuildTimelineData { StrictSwitchArtifact = strict };
                             return true;
                         }
-                        catch (Exception e)
-                        {
-                            MainManager.Instance.WindowConfigMessage("发生错误：" + e.Message + "\n请手动输入存档数据！", failedAction);
-                        }
                     }
-                    else
+                }
+                catch (InvalidDataException error)
+                {
+                    // A marked strict workbook must not fall back to a legacy frame axis or manual save text.
+                    MainManager.Instance.WindowConfigMessage("读取开关轴失败：" + error.Message, null);
+                    guildTimelineData = null;
+                    return false;
+                }
+
+                if (!string.IsNullOrEmpty(dataStr))
+                {
+                    try
                     {
-                        MainManager.Instance.WindowConfigMessage("没有数据！\n请手动输入存档数据！", failedAction);
+                        string jsonStr = MainManager.DecryptDES(dataStr);
+                        guildTimelineData = JsonConvert.DeserializeObject<GuildTimelineData>(jsonStr);
+                        return true;
                     }
-                    /*
-                    if (result != null)
+                    catch (Exception e)
                     {
-                        DataTable dataTable = result.Tables["savePage"];
-                        if (dataTable != null)
-                        {
-                            int i = dataTable.Rows.Count;
-                            int j = dataTable.Columns.Count;
-                            string dataStr = dataTable.Rows[1][0].ToString();
-                        }
-                        else
-                        {
-                            MainManager.Instance.WindowConfigMessage("未找到savePage页！\n请手动输入存档数据！", failedAction);
-                        }
+                        MainManager.Instance.WindowConfigMessage("发生错误：" + e.Message + "\n请手动输入存档数据！", failedAction);
                     }
-                    else
-                    {
-                        MainManager.Instance.WindowConfigMessage("文件读取失败！\n请手动输入存档数据！", failedAction);
-                    }*/
+                }
+                else
+                {
+                    MainManager.Instance.WindowConfigMessage("没有数据！\n请手动输入存档数据！", failedAction);
                 }
             }
             else
@@ -780,6 +753,10 @@ namespace ExcelHelper
                 if (c < casts.Count) { frame = casts[c].UBTime; realFrame = end; afterCast = c; }
             }
 
+            // Keep the ordinary frame-axis workbook if the optional switch sheet has no legal chain.
+            if (!GuildSwitchStateSolver.TrySolve(windows.Select(w => w.choices).ToArray(), out var states))
+                return;
+
             var sheet = template.Workbook.Worksheets.Add("开关轴", template);
             // Preserve two-cell anchors instead of letting EPPlus convert the portraits through pixel sizes.
             for (int i = 0; i < template.Drawings.Count; i++)
@@ -798,39 +775,6 @@ namespace ExcelHelper
             int last = template.Dimension.End.Row, timeUp = firstRow + casts.Count;
             sheet.Cells[firstRow, 1, last, 10].Clear();
             sheet.Cells[8, 12, last, 13].Clear(); // The template's SET hints, below its version panel.
-
-            // Minimize live switch rows first, then individual SET/AUTO clicks over the whole axis.
-            var allStates = Enumerable.Range(0, 64).ToArray();
-            var flips = new int[64];
-            for (int n = 1; n < 64; n++) flips[n] = flips[n >> 1] + (n & 1);
-            var nextState = new int[windows.Count, 64];
-            var cost = new (int rows, int clicks)[64];
-            for (int i = windows.Count - 1; i > 0; i--)
-            {
-                var allowed = allStates.Where(n => (windows[i].choices & (1UL << n)) != 0).ToArray();
-                var suffix = new (int rows, int clicks)[64];
-                foreach (int from in allStates)
-                {
-                    var best = (int.MaxValue, int.MaxValue);
-                    foreach (int to in allowed)
-                    {
-                        var candidate = (cost[to].rows + (from == to ? 0 : 1), cost[to].clicks + flips[from ^ to]);
-                        int order = candidate.CompareTo(best);
-                        if (order < 0 || order == 0 && to == from)
-                        {
-                            best = candidate;
-                            nextState[i, from] = to;
-                        }
-                    }
-                    suffix[from] = best;
-                }
-                cost = suffix;
-            }
-            // Opening switches are preset; count them only to break a tie between equally easy axes.
-            var states = new int[windows.Count];
-            states[0] = allStates.Where(n => (windows[0].choices & (1UL << n)) != 0)
-                .OrderBy(n => cost[n]).ThenBy(n => flips[n]).First();
-            for (int i = 1; i < states.Length; i++) states[i] = nextState[i, states[i - 1]];
 
             int Second(int f) => limitTime - f / 60;
             bool Changes(int i) => i == 0 || states[i] != states[i - 1];

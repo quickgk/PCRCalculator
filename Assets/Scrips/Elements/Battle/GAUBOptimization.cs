@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using GeneticSharp.Domain;
 using GeneticSharp.Domain.Chromosomes;
 using GeneticSharp.Domain.Crossovers;
@@ -82,16 +83,27 @@ namespace Elements.Battle
         abstract public long GetFitness();
         public Func<List<List<int>>, (double? Fitness, List<int> UbCounts)> RemoteEvaluation;
         public bool RequireStrictSwitches;
+        internal GuildStrictSwitchSession StrictSession;
+        internal bool KeepSwitchCandidates;
         public CancellationToken CancellationToken;
         public double Evaluate(IChromosome chromosome)
         {
             var candidate = (SemanUBChromosome)chromosome;
             var semanUb = candidate.FullSequence();
-            var mainManager = MainManager.Instance;
             CancellationToken.ThrowIfCancellationRequested();
             List<int> counts;
             double? damage;
-            if (RemoteEvaluation != null)
+            if (StrictSession != null)
+            {
+                var runs = StrictSession.Evaluate(semanUb, CancellationToken).GetAwaiter().GetResult();
+                var windows = GuildStrictSwitchSolver.Evaluate(StrictSession.Seeds, runs.Select(run => run.StrictSwitchRun).ToArray());
+                if (windows.Status == GuildStrictSwitchStatus.Error) throw new InvalidOperationException(windows.Error);
+                candidate.SwitchCandidate = KeepSwitchCandidates && windows.Input != null ? new GuildSwitchCandidate(windows, runs) : null;
+                counts = Enumerable.Range(0, 5).Select(slot => runs.Max(run => run.SemanUBNum[slot])).ToList();
+                damage = windows.Status == GuildStrictSwitchStatus.WindowFeasible
+                    ? runs.Average(run => (double)run.OptimizationFitness.Value) : (double?)null;
+            }
+            else if (RemoteEvaluation != null)
             {
                 var response = RemoteEvaluation(semanUb);
                 CancellationToken.ThrowIfCancellationRequested();
@@ -100,6 +112,7 @@ namespace Elements.Battle
             }
             else
             {
+                var mainManager = MainManager.Instance;
                 mainManager.GuildBattleData.SemanUBExecTimeList = semanUb;
                 mainManager.GuildBattleData.skipping = true;
                 MyGameCtrl.Instance.isGAEvaluateFinished = false;
@@ -107,7 +120,6 @@ namespace Elements.Battle
                 {
                     if (CancellationToken.IsCancellationRequested) return;
                     MyGameCtrl.Instance.ReStart();
-                    if (RequireStrictSwitches) BattleManager.Instance.BeginStrictSwitchValidation();
                 });
                 while (!MyGameCtrl.Instance.isGAEvaluateFinished)
                 {
@@ -115,16 +127,17 @@ namespace Elements.Battle
                     Thread.Sleep(100);
                 }
                 counts = BattleManager.Instance.semanubmanager.UBNums;
-                damage = !RequireStrictSwitches || BattleManager.Instance.StrictSwitchFeasible ? GetFitness() : (double?)null;
+                damage = GetFitness();
             }
-            var UBNums = counts.Select((x, i) => Math.Max(0, x - GAUBOptimization.fixPreGenes[i].Count)).ToList();
+            var UBNums = counts.Select((x, i) => Math.Max(0, x - candidate.FixedPrefix[i].Count)).ToList();
             for (int i = 0; i < semanUb.Count; i++)
             {
-                var gene = chromosome.GetGene(i).Value as List<int>;
-                while (gene.Count <= UBNums[i])
-                {
-                    gene.Add(0);
-                }
+                var gene = (List<int>)chromosome.GetGene(i).Value;
+                if (gene.Count > UBNums[i]) continue;
+                // Cloned candidates can share their gene lists.
+                var extended = new List<int>(gene);
+                while (extended.Count <= UBNums[i]) extended.Add(0);
+                chromosome.ReplaceGene(i, new Gene(extended));
             }
             candidate.UbNums = UBNums;
             var owner = GAUBOptimization.instance;
@@ -239,11 +252,17 @@ namespace Elements.Battle
 
         private readonly int UBNum = 0;
         public double? totalDamage; // No score until this candidate passes the requested constraints.
+        internal GuildSwitchCandidate SwitchCandidate;
 
         public List<int> UbNums = new List<int>();
 
-        public SemanUBChromosome(int ubNum) : base(5)
+        internal List<List<int>> FixedPrefix { get; }
+
+        public SemanUBChromosome(int ubNum) : this(ubNum, GAUBOptimization.fixPreGenes) { }
+
+        private SemanUBChromosome(int ubNum, List<List<int>> prefix) : base(5)
         {
+            FixedPrefix = prefix;
             UBNum = ubNum;
             CreateGenes();
         }
@@ -263,11 +282,11 @@ namespace Elements.Battle
         }
 
         internal List<List<int>> FullSequence() => GetGenes().Select((gene, slot) =>
-            GAUBOptimization.fixPreGenes[slot].Concat((List<int>)gene.Value).ToList()).ToList();
+            FixedPrefix[slot].Concat((List<int>)gene.Value).ToList()).ToList();
 
         public override IChromosome CreateNew()
         {
-            return new SemanUBChromosome(UBNum);
+            return new SemanUBChromosome(UBNum, FixedPrefix);
         }
 
         protected override void CreateGenes()
@@ -283,6 +302,7 @@ namespace Elements.Battle
         {
             var clone = base.Clone() as SemanUBChromosome;
             clone.totalDamage = totalDamage;
+            clone.SwitchCandidate = SwitchCandidate;
             clone.UbNums = new List<int>(UbNums);
             return clone;
         }
@@ -416,10 +436,39 @@ namespace Elements.Battle
         }
     }
 
+    // GeneticSharp supplies one action per unscored chromosome; Start is the generation barrier.
+    internal sealed class OfflineCandidateExecutor : TaskExecutorBase
+    {
+        private readonly ParallelOptions options;
+
+        internal OfflineCandidateExecutor(int maxInFlight, CancellationToken token)
+        {
+            options = new ParallelOptions { MaxDegreeOfParallelism = maxInFlight, CancellationToken = token };
+        }
+
+        public override bool Start()
+        {
+            base.Start();
+            try
+            {
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                Parallel.For(0, Tasks.Count, options, (i, loop) =>
+                {
+                    if (StopRequested || elapsed.Elapsed > Timeout) { loop.Stop(); return; }
+                    options.CancellationToken.ThrowIfCancellationRequested();
+                    Tasks[i]();
+                });
+                return StopRequested || Tasks.Count == 0 || elapsed.Elapsed <= Timeout;
+            }
+            finally { IsRunning = false; }
+        }
+    }
+
     public class GAUBOptimization : MonoBehaviour
     {
         static public List<List<int>> fixPreGenes = new List<List<int>>();
         private double bestDamage;
+        private GuildStrictSwitchSession strictSession;
         private List<List<int>> bestGenes = new List<List<int>>();
         private GeneticAlgorithm ga;
         private Thread gaThread;
@@ -438,7 +487,8 @@ namespace Elements.Battle
         public List<InputField> fixUb;
         public List<TMP_InputField> DIYSemanUb;
         public Toggle useRemote;
-        private Toggle strictSwitches;
+        private Toggle strictSwitches, lightweightSwitches;
+        private Toggle twoRequests, fourRequests;
         public Toggle considerSet;
         public Toggle considerAuto;
         public Toggle considerSkill;
@@ -515,7 +565,21 @@ namespace Elements.Battle
                 return toggle;
             }
             if (useRemote == null) useRemote = AddToggle("useRemote", "脱机优化", new Vector2(-306, -488));
+            var remoteRect = (RectTransform)useRemote.transform;
+            remoteRect.sizeDelta = new Vector2(setRect.sizeDelta.x, remoteRect.sizeDelta.y);
+            var nextRow = Vector2.down * 34;
+            var right = remoteRect.anchoredPosition + Vector2.right * (setRect.sizeDelta.x + 12);
             strictSwitches = AddToggle("strictSwitches", "无目押", setRect.anchoredPosition + Vector2.up * 30);
+            lightweightSwitches = AddToggle("lightweightSwitches", "开关轴轻量化", remoteRect.anchoredPosition + nextRow);
+            lightweightSwitches.SetIsOnWithoutNotify(false);
+
+            twoRequests = AddToggle("twoRequests", "并发请求：2", right);
+            fourRequests = AddToggle("fourRequests", "并发请求：4", right + nextRow);
+            fourRequests.SetIsOnWithoutNotify(false);
+            var requestGroup = twoRequests.gameObject.AddComponent<ToggleGroup>();
+            twoRequests.group = requestGroup;
+            fourRequests.group = requestGroup;
+            RefreshOptimizationToggles();
         }
 
         private int ParseInt(InputField inputField, int defaultValue)
@@ -553,11 +617,18 @@ namespace Elements.Battle
             Destroy(gameObject);
         }
 
+        private void RefreshOptimizationToggles()
+        {
+            if (strictSwitches == null) return;
+            bool editable = gaThread == null || !gaThread.IsAlive;
+            useRemote.interactable = strictSwitches.interactable = lightweightSwitches.interactable = editable;
+            twoRequests.interactable = fourRequests.interactable = editable && useRemote.isOn;
+        }
+
         public void Update()
         {
             RefreshPanelLayout();
-            if (strictSwitches != null)
-                useRemote.interactable = strictSwitches.interactable = gaThread == null || !gaThread.IsAlive;
+            RefreshOptimizationToggles();
             if (ga == null || !ga.IsRunning)
             {
                 return;
@@ -635,8 +706,10 @@ namespace Elements.Battle
             var populationMaxValue = ParseInt(populationMax, 1000);
 
             bool strict = strictSwitches.isOn;
+            bool lightweight = lightweightSwitches.isOn;
             bestDamage = strict ? double.NegativeInfinity : 0;
             bestGenes.Clear();
+            strictSession = null;
             if (strict)
                 foreach (var column in bestGenesTexts) column.text = "";
             bestDamageText.text = strict ? "暂无无目押" : "0";
@@ -670,20 +743,25 @@ namespace Elements.Battle
             }
             if (fitness == null)
                 throw new ArgumentException("请选择优化目标。");
-            var allSetChr = new SemanUBChromosome(2);
-            for (int i = 0; i < 5; i++)
-            {
-                allSetChr.ReplaceGene(i, new Gene(new List<int>() { 0 }));
-            }
-            var curChr = allSetChr.CreateNew() as SemanUBChromosome;
-            fixPreGenes.Clear();
+            if (lightweight && (!strict || target != SemanOptimizationTarget.RealDamage && target != SemanOptimizationTarget.ExpectedDamage))
+                throw new ArgumentException("开关轴轻量化需要开启无目押并选择实际/蓝字伤害。");
+            var prefix = new List<List<int>>(5);
+            var suffix = new List<List<int>>(5);
             for (int i = 0; i < 5; i++)
             {
                 var raw = MyGameCtrl.Instance.tempData.SettingData.GetCurrentPlayerGroup().SemanUBExecTimeData.ElementAtOrDefault(i) ?? new List<int>();
                 fixUb[i].text = Math.Max(0, Math.Min(ParseInt(fixUb[i], 0), raw.Count)).ToString();
                 int fixNum = int.Parse(fixUb[i].text);
-                fixPreGenes.Add(raw.Take(fixNum).ToList());
-                curChr.ReplaceGene(i, new Gene(raw.Skip(fixNum).ToList()));
+                prefix.Add(raw.Take(fixNum).ToList());
+                suffix.Add(raw.Skip(fixNum).ToList());
+            }
+            fixPreGenes = prefix;
+            var allSetChr = new SemanUBChromosome(2);
+            var curChr = (SemanUBChromosome)allSetChr.CreateNew();
+            for (int i = 0; i < 5; i++)
+            {
+                allSetChr.ReplaceGene(i, new Gene(new List<int> { 0 }));
+                curChr.ReplaceGene(i, new Gene(suffix[i]));
             }
             var preChromosome = new List<IChromosome>() { allSetChr, curChr };
             var population = new SemanPopulation(populationMinValue, populationMaxValue, preChromosome);
@@ -693,21 +771,38 @@ namespace Elements.Battle
             ga.Termination = new TimeEvolvingTermination(System.TimeSpan.FromHours(24 * 30));
             // ga.Termination = new GenerationNumberTermination(100);
 
-            ga.TaskExecutor = new LinearTaskExecutor();
-
             runCancellation?.Dispose();
             runCancellation = new CancellationTokenSource();
             var cancellation = runCancellation;
+            ga.TaskExecutor = offline
+                ? (ITaskExecutor)new OfflineCandidateExecutor(fourRequests.isOn ? 4 : 2, cancellation.Token)
+                : new LinearTaskExecutor();
             fitness.CancellationToken = cancellation.Token;
             fitness.RequireStrictSwitches = strict;
+            fitness.KeepSwitchCandidates = lightweight;
             if (offline)
             {
                 remoteSimulator = new RemoteSimulator();
                 remoteSimulator.CreateRequest(MainManager.Instance.GuildBattleData);
                 var simulator = remoteSimulator;
-                fitness.RemoteEvaluation = sequence => simulator.SimulateSeman(sequence, target,
-                    tpDemandValue, strict, cancellation.Token).GetAwaiter().GetResult();
+                if (!strict)
+                    fitness.RemoteEvaluation = sequence => simulator.SimulateSeman(sequence, target,
+                        tpDemandValue, cancellation.Token).GetAwaiter().GetResult();
             }
+            if (strict)
+            {
+                Func<long> rawFitness = target == SemanOptimizationTarget.ExpectedDamage
+                    ? (Func<long>)new SemanUBRealDamageFitness().GetFitness : fitness.GetFitness;
+                strictSession = fitness.StrictSession = new GuildStrictSwitchSession(MyGameCtrl.Instance, target,
+                    tpDemandValue, true, remoteSimulator, rawFitness);
+            }
+            var switchSession = strictSession;
+            var retention = lightweight ? new GuildSwitchRetention(switchSession) : null;
+            // Fixed UB prefixes are evaluated by the semantic search.
+            var trajectory = lightweight && prefix.All(lane => lane.Count == 0)
+                ? new GuildSwitchTrajectorySearch(switchSession.Seeds[0]) : null;
+            VerifiedGuildSwitch lightRecommendation = null;
+            string baselineStatus = "";
             MyGameCtrl.Instance.IsGAUbMode = true;
 
             ga.GenerationRan += delegate
@@ -716,29 +811,90 @@ namespace Elements.Battle
                     return;
                 var populationMembers = ga.Population.CurrentGeneration.Chromosomes;
                 var eligible = populationMembers.Cast<SemanUBChromosome>().Where(c => c.totalDamage.HasValue).ToList();
-                var bestChromosome = eligible.OrderByDescending(c => c.totalDamage.Value).FirstOrDefault();
-                if (bestChromosome != null && bestChromosome.totalDamage.Value > bestDamage)
+                string summary;
+                if (lightweight)
                 {
-                    var totalDamage = bestChromosome.totalDamage.Value;
-                    var damageStr = totalDamage.ToString("N0");
-                    var genes = bestChromosome.FullSequence();
-                    bestDamage = totalDamage;
-                    UnityMainThreadDispatcher.Instance().Enqueue(() =>
+                    var options = eligible.Where(c => c.SwitchCandidate != null)
+                        .Select(c => (Chromosome: c, Candidate: c.SwitchCandidate)).ToList();
+                    if (trajectory != null)
                     {
-                        if (this == null || cancellation.IsCancellationRequested)
-                            return;
-                        for (int i = 0; i < genes.Count; i++)
+                        foreach (var option in options) trajectory.Observe(option.Candidate);
+                        int probes = Math.Min(8, Math.Max(1, populationMembers.Count / 8));
+                        for (int i = 0; i < probes; i++)
                         {
-                            bestGenesTexts[i].text = string.Join("\n", genes[i]);
+                            cancellation.Token.ThrowIfCancellationRequested();
+                            var input = trajectory.Next();
+                            if (input == null) break;
+                            var candidate = switchSession.EvaluateProbe(input, cancellation.Token).GetAwaiter().GetResult();
+                            if (candidate == null) continue;
+                            trajectory.Observe(candidate);
+                            options.Add((null, candidate));
                         }
-                        bestGenes = genes;
-                        bestDamageText.text = damageStr;
-                        Save();
-                    });
+                    }
+                    var next = options.Where(option => !option.Candidate.ReplayAttempted)
+                        .Select(option => (option.Chromosome, option.Candidate, option.Candidate.Damage, Counts: option.Candidate.Metrics))
+                        .Where(c => retention.CanRecommend(c.Damage, c.Counts) && (lightRecommendation == null ||
+                            c.Damage > lightRecommendation.DamageSum || c.Damage == lightRecommendation.DamageSum &&
+                            (c.Counts.OperationRows < lightRecommendation.Metrics.OperationRows ||
+                            c.Counts.OperationRows == lightRecommendation.Metrics.OperationRows &&
+                            c.Counts.TotalPresses < lightRecommendation.Metrics.TotalPresses)))
+                        .OrderByDescending(c => c.Damage).ThenBy(c => c.Counts.OperationRows).ThenBy(c => c.Counts.TotalPresses)
+                        .FirstOrDefault();
+                    summary = retention.Baseline == null ? baselineStatus : "当前保留轴 " + retention.Baseline.Description;
+                    if (next.Candidate != null)
+                    {
+                        next.Candidate.ReplayAttempted = true;
+                        try
+                        {
+                            var verified = switchSession.VerifyCandidate(next.Candidate.Windows, next.Candidate.Runs, cancellation.Token)
+                                .GetAwaiter().GetResult();
+                            var status = retention.Accept(verified, cancellation.Token).GetAwaiter().GetResult();
+                            if (status != null)
+                            {
+                                lightRecommendation = verified;
+                                summary += $"  {status}：{verified.Description}";
+                                var genes = next.Chromosome?.FullSequence();
+                                UnityMainThreadDispatcher.Instance().Enqueue(() =>
+                                {
+                                    if (this == null || cancellation.IsCancellationRequested || !switchSession.IsCurrent()) return;
+                                    bestDamageText.text = verified.Description;
+                                    for (int i = 0; i < bestGenesTexts.Count; i++)
+                                        bestGenesTexts[i].text = genes == null ? "" : string.Join("\n", genes[i]);
+                                });
+                            }
+                        }
+                        catch (Exception ex) when (!cancellation.IsCancellationRequested)
+                        {
+                            summary += "  开关轴未写回：" + ex.GetBaseException().Message;
+                        }
+                    }
                 }
-                var scores = eligible.Select(c => c.totalDamage.Value).ToList();
-                var summary = scores.Count == 0 ? "暂无无目押" : $"[{scores.Min():N0}, {scores.Max():N0}] {scores.Average():N0}";
-                if (strict) summary = $"可用 {eligible.Count}/{populationMembers.Count}  {summary}";
+                else
+                {
+                    var bestChromosome = eligible.OrderByDescending(c => c.totalDamage.Value).FirstOrDefault();
+                    if (bestChromosome != null && bestChromosome.totalDamage.Value > bestDamage)
+                    {
+                        var totalDamage = bestChromosome.totalDamage.Value;
+                        var damageStr = totalDamage.ToString("N0");
+                        var genes = bestChromosome.FullSequence();
+                        bestDamage = totalDamage;
+                        UnityMainThreadDispatcher.Instance().Enqueue(() =>
+                        {
+                            if (this == null || cancellation.IsCancellationRequested)
+                                return;
+                            for (int i = 0; i < genes.Count; i++)
+                            {
+                                bestGenesTexts[i].text = string.Join("\n", genes[i]);
+                            }
+                            bestGenes = genes;
+                            bestDamageText.text = damageStr;
+                            if (switchSession == null || switchSession.IsCurrent()) SaveSeman();
+                        });
+                    }
+                    var scores = eligible.Select(c => c.totalDamage.Value).ToList();
+                    summary = scores.Count == 0 ? "暂无无目押" : $"[{scores.Min():N0}, {scores.Max():N0}] {scores.Average():N0}";
+                    if (strict) summary = $"可用 {eligible.Count}/{populationMembers.Count}  {summary}";
+                }
                 int generation = ga.GenerationsNumber;
                 UnityMainThreadDispatcher.Instance().Enqueue(() =>
                 {
@@ -764,6 +920,24 @@ namespace Elements.Battle
                 bool aborting = false;
                 try
                 {
+                    if (retention != null)
+                    {
+                        try
+                        {
+                            retention.Prepare(cancellation.Token).GetAwaiter().GetResult();
+                            var baseline = retention.Baseline;
+                            lightRecommendation = baseline;
+                            UnityMainThreadDispatcher.Instance().Enqueue(() =>
+                            {
+                                if (this == null || cancellation.IsCancellationRequested || !switchSession.IsCurrent()) return;
+                                bestDamageText.text = baseline.Description;
+                            });
+                        }
+                        catch (Exception ex) when (!cancellation.IsCancellationRequested)
+                        {
+                            baselineStatus = "无同条件基准：" + ex.GetBaseException().Message;
+                        }
+                    }
                     algorithm.Start();
                 }
                 catch (ThreadAbortException)
@@ -802,9 +976,9 @@ namespace Elements.Battle
             gaThread.Start();
         }
 
-        public void Save()
+        private void SaveSeman()
         {
-            if (bestGenes.Count == 0) return;
+            if (bestGenes.Count == 0 || (strictSession != null && !strictSession.IsCurrent())) return;
             var guildSettingData = MyGameCtrl.Instance.tempData.SettingData.GetCurrentPlayerGroup();
             guildSettingData.SemanUBExecTimeData.Clear();
             guildSettingData.SemanUBExecTimeData.AddRange(bestGenes);

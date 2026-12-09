@@ -2512,6 +2512,7 @@ this.updateCurColor();
             staticBattleManager = BattleManager.Instance;
             staticBattleLog = BattleLogIntreface.Instance;
             staticBattleTimeScale = battleManager.battleTimeScale;
+            StrictSwitchActor = battleManager.RegisterStrictSwitchActor();
             FunctionalComparer<BasePartsData>.CreateInstance();
             FunctionalComparer<BasePartsDataEx>.CreateInstance();
 
@@ -14763,6 +14764,7 @@ this.updateCurColor();
         public int AnnihilationId { get; set; }
 
         public int UbCounter { get; set; }
+        internal int StrictSwitchActor { get; private set; }
 
         public bool IsCutInSkip { get; set; }
 
@@ -14853,6 +14855,7 @@ this.updateCurColor();
 
         public void StartCutIn()
         {
+            battleManager.RecordStrictSwitchUb(this);
             battleManager.semanubmanager.UbExecCallback(battleManager.UnitList.IndexOf(this));
             battleManager.ubmanager.UbExecCallback(this, battleManager.UnitList.IndexOf(this));
             battleManager.scriptMgr?.UbExecCallback(UnitId);
@@ -15119,6 +15122,11 @@ this.updateCurColor();
         }
         public bool IsAutoOrUbExecTrying()
         {
+            if (battleManager.IsPureSwitchReplay)
+            {
+                if (!pressing && Index == -2) Index = battleManager.UnitList.IndexOf(this);
+                return battleManager.IsStrictSwitchPressed(this);
+            }
             if (IsUbExecTrying)
                 return true;
             if (pressing) return true;

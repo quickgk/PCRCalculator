@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.Serialization;
@@ -3198,6 +3198,7 @@ namespace PCRCaculator
     [Serializable]
     public class GuildBattleData
     {
+        internal GuildStrictSwitchArtifact strictSwitchReplay;
         public AddedPlayerData players;
         public List<EnemyData> enemyData;
         public Dictionary<int, EnemyData> MPartsDataDic;

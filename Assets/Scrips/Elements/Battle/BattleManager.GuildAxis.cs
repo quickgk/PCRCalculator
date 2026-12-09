@@ -13,19 +13,24 @@ namespace Elements.Battle
         private GuildAxisPlan savedPlan;
         private UnitCtrl GuildAxisBoss => BossUnit ?? (EnemyList.Count == 1 ? EnemyList[0] : null);
 
-        // Null: not requested. Empty: at least one interval has no constant SET/AUTO state.
-        public Dictionary<int, ulong> StrictSwitchWindows { get; private set; }
-        public bool StrictSwitchFeasible => StrictSwitchWindows?.Count > 0;
+        // An absent legacy field means not requested; an empty one means no valid solution.
+        public Dictionary<int, ulong> StrictSwitchWindows => strictSwitchRun == null ? null :
+            StrictSwitchFeasible ? strictSwitchRun.Windows : new Dictionary<int, ulong>();
+        public bool StrictSwitchFeasible => CollectingStrictSwitches && strictSwitchViolations == 0 && strictSwitchRun.Error == null;
         public const int StrictSwitchOpeningKey = 0;
-        private int strictSwitchKey;
+        private StrictSwitchRun strictSwitchRun;
+        private StrictSwitchInput strictSwitchInput;
         private UnitCtrl[] strictSwitchTeam;
-
-        // Call immediately after Init, before the battle's first update.
-        public void BeginStrictSwitchValidation()
-        {
-            strictSwitchKey = StrictSwitchOpeningKey;
-            StrictSwitchWindows = new Dictionary<int, ulong> { [strictSwitchKey] = ulong.MaxValue };
-        }
+        private UnitCtrl strictSwitchBoss;
+        private int strictSwitchKey, strictSwitchViolations, strictSwitchActorCount;
+        private ulong strictSwitchDomain;
+        private int[] strictSwitchOccurrences;
+        private byte strictSwitchState;
+        private UnitCtrl strictSwitchAcceptedUnit;
+        private UnitCtrl strictSwitchStartingUb;
+        private int strictSwitchAcceptedTrace;
+        internal bool CollectingStrictSwitches => strictSwitchRun != null && strictSwitchTeam != null;
+        internal bool IsPureSwitchReplay => strictSwitchInput != null;
 
         // Bit n is set when that slot's SET is on in switch setting n.
         private static readonly ulong[] StrictSetMasks = {
@@ -33,11 +38,85 @@ namespace Elements.Battle
             0xFF00_FF00_FF00_FF00UL, 0xFFFF_0000_FFFF_0000UL
         };
 
-        internal ulong StrictSwitchPressedStates(UnitCtrl unit, int slot)
+        private void BeginStrictSwitchValidation(bool captureTrace = false, StrictSwitchInput input = null)
+        {
+            strictSwitchInput = input;
+            strictSwitchRun = new StrictSwitchRun
+            {
+                Version = StrictSwitchRun.ProtocolVersion,
+                Anchors = new List<int> { StrictSwitchOpeningKey },
+                Windows = new Dictionary<int, ulong>(),
+                UbTrace = captureTrace || input != null ? new List<StrictSwitchUb>() : null,
+                AppliedStates = input != null ? new List<byte>() : null,
+            };
+        }
+
+        public StrictSwitchRun GetStrictSwitchRun(int seed)
+        {
+            if (strictSwitchRun == null) return null;
+            strictSwitchRun.Seed = seed;
+            return strictSwitchRun;
+        }
+
+        private void ResetStrictSwitches()
+        {
+            strictSwitchRun = null;
+            strictSwitchInput = null;
+            strictSwitchTeam = null;
+            strictSwitchBoss = null;
+            strictSwitchAcceptedUnit = strictSwitchStartingUb = null;
+            strictSwitchKey = strictSwitchViolations = strictSwitchActorCount = 0;
+            strictSwitchState = 0;
+        }
+
+        private void BindStrictSwitchAnchors(MyGameCtrl game)
+        {
+            if (strictSwitchRun == null) return;
+            strictSwitchTeam = new UnitCtrl[5];
+            strictSwitchOccurrences = new int[6];
+            strictSwitchDomain = ulong.MaxValue;
+            var binding = new int[6];
+            for (int slot = 0; slot < strictSwitchTeam.Length; slot++)
+            {
+                var unit = slot < game.playerUnitCtrl.Count ? game.playerUnitCtrl[slot] : null;
+                if (unit != null && !unit.IsOther && !unit.IsSummonOrPhantom && !unit.IsDivision)
+                {
+                    strictSwitchTeam[slot] = unit;
+                    binding[slot] = unit.UnitId;
+                }
+                else strictSwitchDomain &= ~StrictSetMasks[slot];
+            }
+            var mainEnemy = game.tempData.guildEnemy?.FirstOrDefault();
+            if (game.tempData.isGuildBattle)
+            {
+                if (mainEnemy != null)
+                {
+                    var matches = EnemyList.Where(unit => unit.enemyId == mainEnemy.enemy_id &&
+                        !unit.IsSummonOrPhantom && !unit.IsDivision).Take(2).ToArray();
+                    if (matches.Length == 1) strictSwitchBoss = matches[0];
+                }
+            }
+            else if (GuildAxisBoss is UnitCtrl boss && !boss.IsSummonOrPhantom && !boss.IsDivision)
+                strictSwitchBoss = boss;
+            if (game.tempData.isGuildBattle && game.playerUnitCtrl.Count <= 5 && strictSwitchBoss != null)
+            {
+                binding[5] = mainEnemy.enemy_id;
+                strictSwitchRun.Binding = binding;
+            }
+            strictSwitchRun.Windows.Add(StrictSwitchOpeningKey, strictSwitchDomain);
+            if (strictSwitchRun.UbTrace != null)
+                strictSwitchRun.ContextVersion = typeof(BattleManager).Module.ModuleVersionId + ":" +
+                    ABExTool.mgrCharacter?.DataVer + ":" + ABExTool.mgrDataJP?.DataVer + ":" + ABExTool.mgrDataCN?.DataVer;
+            if (!IsPureSwitchReplay) return;
+            if (strictSwitchRun.Binding == null || !strictSwitchInput.Binding.SequenceEqual(strictSwitchRun.Binding))
+                strictSwitchRun.Error = "开关轴的开场队伍或主 Boss 与战斗不符。";
+            else ApplyStrictSwitchState(StrictSwitchOpeningKey);
+        }
+
+        internal ulong StrictSwitchPressedStates(UnitCtrl unit)
         {
             const ulong autoOn = 0xFFFF_FFFF_0000_0000UL;
-            if (slot >= strictSwitchTeam.Length || !ReferenceEquals(unit, strictSwitchTeam[slot]))
-                slot = System.Array.IndexOf(strictSwitchTeam, unit);
+            int slot = System.Array.IndexOf(strictSwitchTeam, unit);
             bool idle = unit.CurrentState == UnitCtrl.ActionState.IDLE;
             if (slot >= 0) return StrictSetMasks[slot] | (idle ? autoOn : 0UL);
             // Units outside the opening buttons have no SET. Idle summons try even with AUTO off.
@@ -46,38 +125,78 @@ namespace Elements.Battle
             return unit.SummonSource != null && unit.SummonSource.Hp < 0 ? 0 : ulong.MaxValue;
         }
 
+        internal bool IsStrictSwitchPressed(UnitCtrl unit) => CollectingStrictSwitches &&
+            (StrictSwitchPressedStates(unit) & (1UL << strictSwitchState)) != 0;
+
         internal void ConstrainStrictSwitches(ulong choices)
         {
-            ulong valid = StrictSwitchWindows[strictSwitchKey] & choices;
-            if (valid == 0) StrictSwitchWindows.Clear();
-            else StrictSwitchWindows[strictSwitchKey] = valid;
+            ulong previous = strictSwitchRun.Windows[strictSwitchKey];
+            ulong valid = previous & choices;
+            if (previous != 0 && valid == 0) strictSwitchViolations++;
+            strictSwitchRun.Windows[strictSwitchKey] = valid;
         }
 
-        private void BindStrictSwitchAnchors()
+        internal int RegisterStrictSwitchActor() => strictSwitchRun?.UbTrace != null ? ++strictSwitchActorCount : 0;
+
+        internal void RecordStrictSwitchUb(UnitCtrl unit)
         {
-            var windows = StrictSwitchWindows;
-            var counts = new int[6];
-            void Watch(UnitCtrl unit, int slot)
+            if (!CollectingStrictSwitches) return;
+            strictSwitchAcceptedUnit = unit;
+            var trace = strictSwitchRun.UbTrace;
+            if (trace == null) return;
+            strictSwitchAcceptedTrace = trace.Count;
+            trace.Add(new StrictSwitchUb
             {
-                unit.SemanOnChangeState += (_, state) => {
-                    if (state != UnitCtrl.ActionState.SKILL_1 || !ReferenceEquals(windows, StrictSwitchWindows) || windows.Count == 0) return;
-                    // Identify an observable UB by actor and occurrence, independent of frames and other actors' UBs.
-                    strictSwitchKey = 1 + 6 * counts[slot]++ + slot;
-                    windows.Add(strictSwitchKey, ulong.MaxValue);
-                };
-            }
-            strictSwitchTeam = new UnitCtrl[System.Math.Min(5, UnitList.Count)];
-            for (int slot = 0; slot < strictSwitchTeam.Length; slot++)
-            {
-                var unit = UnitList[slot];
-                if (unit.IsOther || unit.IsSummonOrPhantom || unit.IsDivision) continue;
-                strictSwitchTeam[slot] = unit;
-                Watch(unit, slot);
-            }
-            var boss = GuildAxisBoss;
-            if (boss != null && !boss.IsSummonOrPhantom) Watch(boss, 5);
+                Actor = unit.StrictSwitchActor,
+                UnitId = unit.UnitId,
+                IsEnemy = unit.IsOther,
+                Occurrence = unit.UbCounter + 1,
+                LogicalFrame = FrameCount,
+                RealFrame = BattleHeaderController.CurrentFrameCount,
+                Order = trace.Count,
+            });
         }
 
+        private void ConfirmStrictSwitchWindow(UnitCtrl unit)
+        {
+            if (!ReferenceEquals(unit, strictSwitchStartingUb)) return;
+            strictSwitchStartingUb = null;
+            int slot = ReferenceEquals(unit, strictSwitchBoss) ? 5 : System.Array.IndexOf(strictSwitchTeam, unit);
+            if (slot < 0) return;
+            strictSwitchKey = 1 + 6 * strictSwitchOccurrences[slot]++ + slot;
+            strictSwitchRun.Anchors.Add(strictSwitchKey);
+            strictSwitchRun.Windows.Add(strictSwitchKey, strictSwitchDomain);
+            var trace = strictSwitchRun.UbTrace;
+            if (trace != null)
+            {
+                var ub = trace[strictSwitchAcceptedTrace];
+                ub.AnchorKey = strictSwitchKey;
+                trace[strictSwitchAcceptedTrace] = ub;
+            }
+            if (IsPureSwitchReplay && strictSwitchRun.Error == null) ApplyStrictSwitchState(strictSwitchKey);
+        }
+
+        private void ApplyStrictSwitchState(int key)
+        {
+            if (!strictSwitchInput.SwitchMap.TryGetValue(key, out var state))
+            {
+                if (!strictSwitchInput.HoldUnlistedForSearch)
+                {
+                    strictSwitchRun.Error = $"开关轴缺少锚点 {key}。";
+                    return;
+                }
+                state = strictSwitchState;
+            }
+            strictSwitchState = state;
+            strictSwitchRun.AppliedStates.Add(state);
+            MyGameCtrl.Instance.IsAutoMode = (state & (1 << 5)) != 0;
+            for (int slot = 0; slot < strictSwitchTeam.Length; slot++)
+                if (strictSwitchTeam[slot] != null) strictSwitchTeam[slot].pressing = (state & (1 << slot)) != 0;
+#if UNITY_5_3_OR_NEWER
+            if (!CommandLineServer.serverMode)
+                PCRCaculator.Battle.BattleUIManager.Instance.ShowStrictSwitchState(state);
+#endif
+        }
         internal void DiscardImportedAxis() => ImportedAxis = null;
 
         internal void SaveCompletedGuildAxis(MyGameCtrl game)

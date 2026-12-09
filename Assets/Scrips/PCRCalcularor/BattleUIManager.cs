@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -575,6 +575,7 @@ namespace PCRCaculator.Battle
         }
         public void CharacterUBTryingButton(int charidx)
         {
+            if (BattleManager.Instance.IsPureSwitchReplay) return;
             if (MyGameCtrl.Instance != null)
             {
                 if (MyGameCtrl.Instance.ForceAutoMode)
@@ -607,6 +608,21 @@ namespace PCRCaculator.Battle
                 UBButtonState[idx] = 0;
         }
 
+#if UNITY_5_3_OR_NEWER
+        internal void ShowStrictSwitchState(byte state)
+        {
+            AutoToggle.SetIsOnWithoutNotify((state & 32) != 0);
+            int count = myGameCtrl.playerUnitCtrlDic.Count;
+            for (int slot = 0; slot < count; slot++)
+            {
+                bool enabled = (state & (1 << slot)) != 0;
+                UBButtonState[slot] = enabled ? 2 : 0;
+                PlayerUI[slot].ShowContinousPress(enabled);
+            }
+            SetToggle.SetIsOnWithoutNotify(AllStatesAreTwo(UBButtonState));
+        }
+#endif
+
         private void ChangeUbSet(int idx, bool isSet)
         {
             PlayerUI[idx].ShowContinousPress(isSet);
@@ -631,6 +647,7 @@ namespace PCRCaculator.Battle
         }
         public void OnAutoToggleSwitched()
         {
+            if (BattleManager.Instance.IsPureSwitchReplay) return;
             if (MyGameCtrl.Instance.ForceAutoMode)
             {
                 MainManager.Instance.WindowMessage("强制自动战斗模式下无法手动释放UB！");
@@ -644,6 +661,7 @@ namespace PCRCaculator.Battle
         }
         public void OnSetToggleSwitched()
         {
+            if (BattleManager.Instance.IsPureSwitchReplay) return;
             if (MyGameCtrl.Instance.ForceAutoMode)
             {
                 MainManager.Instance.WindowMessage("强制自动战斗模式下无法手动释放UB！");

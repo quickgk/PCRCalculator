@@ -2533,7 +2533,13 @@ namespace Elements.Battle
             if (FNHGFDNICFG.ConsumeEnergy() == eConsumeResult.FAILED || GameState != eBattleGameState.PLAY)
                 FNHGFDNICFG.CutInFrameSet.ServerCutInFrame = -3;
             else
+            {
+                if (ReferenceEquals(strictSwitchAcceptedUnit, FNHGFDNICFG))
+                    strictSwitchStartingUb = FNHGFDNICFG;
                 FNHGFDNICFG.SetState(UnitCtrl.ActionState.SKILL_1);
+                strictSwitchStartingUb = null;
+            }
+            strictSwitchAcceptedUnit = null;
             isDamageNumHiddenBySkillScreen = false;
             IsPlayCutin = false;
             if (MOBKHPNMEDM)
@@ -2545,8 +2551,10 @@ namespace Elements.Battle
           UnitCtrl PKHLDNEDPBH,
           float blackOutTime,
           Color BHIJOLHCGKC,
-          bool AJMFAOIFPKA)
+          bool AJMFAOIFPKA,
+          bool ubScreen = false)
         {
+            if (ubScreen && blackOutTime > 0f) ConfirmStrictSwitchWindow(PKHLDNEDPBH);
             ChargeSkillTurn = !PKHLDNEDPBH.IsOther ? eChargeSkillTurn.PLAYER : eChargeSkillTurn.ENEMY;
             LNMLGGPGEIG = PKHLDNEDPBH;
             FGBCOBGHGKE = ++PKHLDNEDPBH.UbUsedCount;
@@ -4566,9 +4574,12 @@ namespace Elements.Battle
             startBonusEffectImpl(bonusEnemyDatas);
         }
 
-        public void Init(MyGameCtrl gameCtrl)
+        public void Init(MyGameCtrl gameCtrl, bool requireStrictSwitches = false, bool captureStrictSwitchRun = false,
+            StrictSwitchInput strictSwitchInput = null)
         {
             ResetPerBattleTransientState();
+            if (requireStrictSwitches || captureStrictSwitchRun || strictSwitchInput != null)
+                BeginStrictSwitchValidation(captureStrictSwitchRun, strictSwitchInput);
 
             GameState = eBattleGameState.PLAY;
             StartCoroutine(coroutineStartProcess(gameCtrl));
@@ -4584,8 +4595,7 @@ namespace Elements.Battle
         private void ResetPerBattleTransientState()
         {
             ImportedAxis = null;
-            StrictSwitchWindows = null;
-            strictSwitchTeam = null;
+            ResetStrictSwitches();
             scriptMgr = null;
             UnitCtrl.ResetGlobalOperationPoint();
             battleResult = eBattleResult.INVALID_VALUE;
@@ -5269,7 +5279,7 @@ namespace Elements.Battle
 
             try
             {
-                var sh = GuildManager.Instance.SettingData.start_hp.Split(',').Select(float.Parse).ToArray();
+                var sh = (tempData.strictSwitchOpeningHp ?? GuildManager.Instance.SettingData.start_hp).Split(',').Select(float.Parse).ToArray();
                 int up = Math.Min(sh.Length, battleManager.UnitList.Count);
                 for (int i = 0; i < up; i++)
                 {
@@ -5285,7 +5295,7 @@ namespace Elements.Battle
             }
             try
             {
-                var start_tp = tempData.isGuildBattle && GuildManager.Instance.IsDungeonBossId(tempData.guildEnemy[0].enemy_id) ? "1,1,1,1,1" : GuildManager.Instance.SettingData.start_tp;
+                var start_tp = tempData.isGuildBattle && GuildManager.Instance.IsDungeonBossId(tempData.guildEnemy[0].enemy_id) ? "1,1,1,1,1" : tempData.strictSwitchOpeningTp ?? GuildManager.Instance.SettingData.start_tp;
                 var st = start_tp.Split(',').Select(float.Parse).ToArray();
                 int up = Math.Min(st.Length, battleManager.UnitList.Count);
                 for (int i = 0; i < up; i++)
@@ -5301,7 +5311,7 @@ namespace Elements.Battle
 
             }
 
-            if (StrictSwitchFeasible) BindStrictSwitchAnchors();
+            BindStrictSwitchAnchors(gameCtrl);
             if (!BindImportedAxis(gameCtrl))
             {
                 battleManager.BattleReady = false;
@@ -5310,7 +5320,7 @@ namespace Elements.Battle
 #endif
                 yield break;
             }
-            if (ExcelHelper.ExcelHelper.AsmExportEnabled && tempData.isGuildBattle && tempData.importedAxis == null)
+            if (!IsPureSwitchReplay && ExcelHelper.ExcelHelper.AsmExportEnabled && tempData.isGuildBattle && tempData.importedAxis == null)
             {
                 scriptMgr = new ScriptManager(this);
                 scriptMgr.ParseScript();
