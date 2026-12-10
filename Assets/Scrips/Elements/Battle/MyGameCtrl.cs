@@ -581,7 +581,8 @@ namespace Elements
             }
         }
 
-        internal void RestartStrictSwitchRun(TempData setup, bool auto, bool set, bool semantic, Action onFinished)
+        internal void RestartStrictSwitchRun(TempData setup, bool auto, bool set, bool semantic, Action onFinished,
+            SemanticUbConversionOptions conversion = null)
         {
             if (setup.strictSwitchInput?.HoldUnlistedForSearch == true)
             {
@@ -591,6 +592,7 @@ namespace Elements
                 onFinished = () =>
                 {
                     completed();
+                    if (!ReferenceEquals(tempData, setup)) return;
                     tempData = previous;
                     (IsAutoMode, IsSetMode, IsSemanMode) = modes;
                 };
@@ -602,6 +604,8 @@ namespace Elements
             IsSemanMode = setup.strictSwitchInput == null && semantic;
             onStrictSwitchFinished = onFinished;
             ReStart(false);
+            if (conversion != null)
+                BattleManager.Instance.semanubmanager.BeginConversionRecording(conversion.IncludeSequence, conversion.SemanSkillType, conversion.SemanUbType);
         }
 #endif
 
@@ -612,6 +616,8 @@ namespace Elements
                 throw new ArgumentException("战斗请求必须包含至少一名我方角色。", nameof(req));
 
             var switchInput = req.StrictSwitchInput;
+            if (req.SemanticUbConversion != null && (switchInput == null || switchInput.HoldUnlistedForSearch))
+                throw new ArgumentException("转语义 UB 需要一条完整的开关轴。", nameof(req));
             var switchSetup = req.RequireStrictSwitches || req.NeedsStrictSwitchRun ? req.StrictSwitchSetup : null;
             if (switchInput != null && (!req.IsGuildBattle || req.Settings?.UseFixedRandomSeed != true ||
                 req.IsAutoMode || req.IsSetMode || req.IsSemanMode || req.UseSequenceUB || req.SetToggles?.Count > 0 ||
@@ -840,7 +846,8 @@ namespace Elements
             }
             else
             {
-                BattleManager.Instance.semanubmanager.Disable();
+                if (req.SemanticUbConversion is { } conversion)
+                    BattleManager.Instance.semanubmanager.BeginConversionRecording(conversion.IncludeSequence, conversion.SemanSkillType, conversion.SemanUbType);
                 BattleManager.Instance.ubmanager.SetUbExec(null, 0);
             }
         }

@@ -98,7 +98,8 @@ namespace Elements.Battle
                 var runs = StrictSession.Evaluate(semanUb, CancellationToken).GetAwaiter().GetResult();
                 var windows = GuildStrictSwitchSolver.Evaluate(StrictSession.Seeds, runs.Select(run => run.StrictSwitchRun).ToArray());
                 if (windows.Status == GuildStrictSwitchStatus.Error) throw new InvalidOperationException(windows.Error);
-                candidate.SwitchCandidate = KeepSwitchCandidates && windows.Input != null ? new GuildSwitchCandidate(windows, runs) : null;
+                candidate.SwitchCandidate = KeepSwitchCandidates && windows.Input != null
+                    ? new GuildSwitchCandidate(windows, runs) { SemanticLanes = semanUb } : null;
                 counts = Enumerable.Range(0, 5).Select(slot => runs.Max(run => run.SemanUBNum[slot])).ToList();
                 damage = windows.Status == GuildStrictSwitchStatus.WindowFeasible
                     ? runs.Average(run => (double)run.OptimizationFitness.Value) : (double?)null;
@@ -467,9 +468,23 @@ namespace Elements.Battle
     public class GAUBOptimization : MonoBehaviour
     {
         static public List<List<int>> fixPreGenes = new List<List<int>>();
-        private double bestDamage;
+        private sealed class SemanticBest
+        {
+            internal readonly double Score;
+            internal readonly List<List<int>> Lanes;
+            internal SemanticBest(SemanUBChromosome chromosome)
+            {
+                Score = chromosome.totalDamage.Value;
+                Lanes = chromosome.FullSequence();
+            }
+        }
+
+        private volatile SemanticBest bestSemantic;
+        private List<List<int>> savedLanes;
+        private volatile VerifiedGuildSwitch lightRecommendation;
+        private bool lightweightRun;
+        private Task finishTask;
         private GuildStrictSwitchSession strictSession;
-        private List<List<int>> bestGenes = new List<List<int>>();
         private GeneticAlgorithm ga;
         private Thread gaThread;
         private CancellationTokenSource runCancellation;
@@ -601,9 +616,10 @@ namespace Elements.Battle
             var gaubOptimization = a.GetComponent<GAUBOptimization>();
             if (gaubOptimization != null && gaubOptimization.bestGenesTexts != null && gaubOptimization.bestGenesTexts.Count > 0)
             {
+                var lanes = GuildManager.StaticsettingData.GetCurrentPlayerGroup().SemanUBExecTimeData;
                 for (int i = 0; i < 5; i++)
                 {
-                    var raw = MyGameCtrl.Instance.tempData.SemanUBExecTimeList.ElementAtOrDefault(i) ?? new List<int>();
+                    var raw = lanes?.ElementAtOrDefault(i) ?? new List<int>();
                     gaubOptimization.bestGenesTexts[i].text = string.Join("\n", raw);
                 }
             }
@@ -612,15 +628,16 @@ namespace Elements.Battle
             gaubOptimization.considerSkill.SetActive(asmExportEnabled);
             gaubOptimization.considerAll.SetActive(asmExportEnabled);
         }
-        public void Exit()
+        public async void Exit()
         {
-            Destroy(gameObject);
+            await (finishTask ??= FinishRun());
+            if (this != null) Destroy(gameObject);
         }
 
         private void RefreshOptimizationToggles()
         {
             if (strictSwitches == null) return;
-            bool editable = gaThread == null || !gaThread.IsAlive;
+            bool editable = finishTask?.IsCompleted != false && (gaThread == null || !gaThread.IsAlive);
             useRemote.interactable = strictSwitches.interactable = lightweightSwitches.interactable = editable;
             twoRequests.interactable = fourRequests.interactable = editable && useRemote.isOn;
         }
@@ -643,9 +660,9 @@ namespace Elements.Battle
 
         private void StartOptimization(bool offline)
         {
-            if (gaThread != null && gaThread.IsAlive)
+            if (finishTask?.IsCompleted == false || (gaThread != null && gaThread.IsAlive))
             {
-                MainManager.Instance.WindowMessage("优化正在运行或停止中，请稍后重试。");
+                MainManager.Instance.WindowMessage("优化正在运行或回填，请稍后重试。");
                 return;
             }
             try
@@ -654,7 +671,7 @@ namespace Elements.Battle
             }
             catch (Exception ex)
             {
-                StopGA();
+                StopRun();
                 UnityEngine.Debug.LogException(ex);
                 MainManager.Instance.WindowMessage("无法启动优化：" + ex.Message);
             }
@@ -706,13 +723,16 @@ namespace Elements.Battle
             var populationMaxValue = ParseInt(populationMax, 1000);
 
             bool strict = strictSwitches.isOn;
-            bool lightweight = lightweightSwitches.isOn;
-            bestDamage = strict ? double.NegativeInfinity : 0;
-            bestGenes.Clear();
+            bool lightweight = lightweightRun = lightweightSwitches.isOn;
+            var runGroup = GuildManager.StaticsettingData.GetCurrentPlayerGroup();
+            bestSemantic = null;
+            savedLanes = null;
+            lightRecommendation = null;
+            finishTask = null;
             strictSession = null;
             if (strict)
                 foreach (var column in bestGenesTexts) column.text = "";
-            bestDamageText.text = strict ? "暂无无目押" : "0";
+            bestDamageText.text = lightweight ? "暂无可用开关轴" : strict ? "暂无无目押" : "0";
             historyTexts.text = "";
             var selection = new EliteSelection();
             var crossover = new SemanUBCrossover();
@@ -749,7 +769,7 @@ namespace Elements.Battle
             var suffix = new List<List<int>>(5);
             for (int i = 0; i < 5; i++)
             {
-                var raw = MyGameCtrl.Instance.tempData.SettingData.GetCurrentPlayerGroup().SemanUBExecTimeData.ElementAtOrDefault(i) ?? new List<int>();
+                var raw = runGroup.SemanUBExecTimeData?.ElementAtOrDefault(i) ?? new List<int>();
                 fixUb[i].text = Math.Max(0, Math.Min(ParseInt(fixUb[i], 0), raw.Count)).ToString();
                 int fixNum = int.Parse(fixUb[i].text);
                 prefix.Add(raw.Take(fixNum).ToList());
@@ -774,8 +794,9 @@ namespace Elements.Battle
             runCancellation?.Dispose();
             runCancellation = new CancellationTokenSource();
             var cancellation = runCancellation;
+            int maxInFlight = offline ? (fourRequests.isOn ? 4 : 2) : 1;
             ga.TaskExecutor = offline
-                ? (ITaskExecutor)new OfflineCandidateExecutor(fourRequests.isOn ? 4 : 2, cancellation.Token)
+                ? (ITaskExecutor)new OfflineCandidateExecutor(maxInFlight, cancellation.Token)
                 : new LinearTaskExecutor();
             fitness.CancellationToken = cancellation.Token;
             fitness.RequireStrictSwitches = strict;
@@ -801,7 +822,6 @@ namespace Elements.Battle
             // Fixed UB prefixes are evaluated by the semantic search.
             var trajectory = lightweight && prefix.All(lane => lane.Count == 0)
                 ? new GuildSwitchTrajectorySearch(switchSession.Seeds[0]) : null;
-            VerifiedGuildSwitch lightRecommendation = null;
             string baselineStatus = "";
             MyGameCtrl.Instance.IsGAUbMode = true;
 
@@ -814,53 +834,57 @@ namespace Elements.Battle
                 string summary;
                 if (lightweight)
                 {
-                    var options = eligible.Where(c => c.SwitchCandidate != null)
-                        .Select(c => (Chromosome: c, Candidate: c.SwitchCandidate)).ToList();
+                    var options = eligible.Select(c => c.SwitchCandidate).Where(c => c != null).ToList();
                     if (trajectory != null)
                     {
-                        foreach (var option in options) trajectory.Observe(option.Candidate);
-                        int probes = Math.Min(8, Math.Max(1, populationMembers.Count / 8));
-                        for (int i = 0; i < probes; i++)
+                        foreach (var option in options) trajectory.Observe(option);
+                        int remaining = Math.Min(8, Math.Max(1, populationMembers.Count / 8));
+                        while (remaining > 0)
                         {
                             cancellation.Token.ThrowIfCancellationRequested();
-                            var input = trajectory.Next();
-                            if (input == null) break;
-                            var candidate = switchSession.EvaluateProbe(input, cancellation.Token).GetAwaiter().GetResult();
-                            if (candidate == null) continue;
-                            trajectory.Observe(candidate);
-                            options.Add((null, candidate));
+                            int count = Math.Min(maxInFlight, remaining);
+                            var batch = new List<Task<GuildSwitchCandidate>>(count);
+                            for (int i = 0; i < count; i++)
+                            {
+                                var input = trajectory.Next();
+                                if (input == null) break;
+                                batch.Add(switchSession.EvaluateProbe(input, cancellation.Token));
+                            }
+                            if (batch.Count == 0) break;
+                            // Only simulations overlap; feed results back in proposal order before the next batch.
+                            foreach (var candidate in Task.WhenAll(batch).GetAwaiter().GetResult())
+                            {
+                                if (candidate == null) continue;
+                                trajectory.Observe(candidate);
+                                options.Add(candidate);
+                            }
+                            remaining -= batch.Count;
                         }
                     }
-                    var next = options.Where(option => !option.Candidate.ReplayAttempted)
-                        .Select(option => (option.Chromosome, option.Candidate, option.Candidate.Damage, Counts: option.Candidate.Metrics))
-                        .Where(c => retention.CanRecommend(c.Damage, c.Counts) && (lightRecommendation == null ||
-                            c.Damage > lightRecommendation.DamageSum || c.Damage == lightRecommendation.DamageSum &&
-                            (c.Counts.OperationRows < lightRecommendation.Metrics.OperationRows ||
-                            c.Counts.OperationRows == lightRecommendation.Metrics.OperationRows &&
-                            c.Counts.TotalPresses < lightRecommendation.Metrics.TotalPresses)))
-                        .OrderByDescending(c => c.Damage).ThenBy(c => c.Counts.OperationRows).ThenBy(c => c.Counts.TotalPresses)
+                    var next = options.Where(c => !c.ReplayAttempted && retention.CanRecommend(c.Damage, c.Metrics))
+                        .Where(c => lightRecommendation == null || c.Damage > lightRecommendation.DamageSum ||
+                            c.Damage == lightRecommendation.DamageSum &&
+                            (c.Metrics.OperationRows < lightRecommendation.Metrics.OperationRows ||
+                             c.Metrics.OperationRows == lightRecommendation.Metrics.OperationRows &&
+                             c.Metrics.TotalPresses < lightRecommendation.Metrics.TotalPresses))
+                        .OrderByDescending(c => c.Damage).ThenBy(c => c.Metrics.OperationRows).ThenBy(c => c.Metrics.TotalPresses)
                         .FirstOrDefault();
                     summary = retention.Baseline == null ? baselineStatus : "当前保留轴 " + retention.Baseline.Description;
-                    if (next.Candidate != null)
+                    if (lightRecommendation != null && lightRecommendation != retention.Baseline)
+                        summary += "  当前备选轴 " + lightRecommendation.Description;
+                    if (next != null)
                     {
-                        next.Candidate.ReplayAttempted = true;
+                        next.ReplayAttempted = true;
                         try
                         {
-                            var verified = switchSession.VerifyCandidate(next.Candidate.Windows, next.Candidate.Runs, cancellation.Token)
+                            var verified = switchSession.VerifyCandidate(next.Windows, next.Runs, cancellation.Token)
                                 .GetAwaiter().GetResult();
                             var status = retention.Accept(verified, cancellation.Token).GetAwaiter().GetResult();
                             if (status != null)
                             {
+                                verified.SemanticLanes = next.SemanticLanes;
                                 lightRecommendation = verified;
                                 summary += $"  {status}：{verified.Description}";
-                                var genes = next.Chromosome?.FullSequence();
-                                UnityMainThreadDispatcher.Instance().Enqueue(() =>
-                                {
-                                    if (this == null || cancellation.IsCancellationRequested || !switchSession.IsCurrent()) return;
-                                    bestDamageText.text = verified.Description;
-                                    for (int i = 0; i < bestGenesTexts.Count; i++)
-                                        bestGenesTexts[i].text = genes == null ? "" : string.Join("\n", genes[i]);
-                                });
                             }
                         }
                         catch (Exception ex) when (!cancellation.IsCancellationRequested)
@@ -871,26 +895,7 @@ namespace Elements.Battle
                 }
                 else
                 {
-                    var bestChromosome = eligible.OrderByDescending(c => c.totalDamage.Value).FirstOrDefault();
-                    if (bestChromosome != null && bestChromosome.totalDamage.Value > bestDamage)
-                    {
-                        var totalDamage = bestChromosome.totalDamage.Value;
-                        var damageStr = totalDamage.ToString("N0");
-                        var genes = bestChromosome.FullSequence();
-                        bestDamage = totalDamage;
-                        UnityMainThreadDispatcher.Instance().Enqueue(() =>
-                        {
-                            if (this == null || cancellation.IsCancellationRequested)
-                                return;
-                            for (int i = 0; i < genes.Count; i++)
-                            {
-                                bestGenesTexts[i].text = string.Join("\n", genes[i]);
-                            }
-                            bestGenes = genes;
-                            bestDamageText.text = damageStr;
-                            if (switchSession == null || switchSession.IsCurrent()) SaveSeman();
-                        });
-                    }
+                    TrackBestSemantic(eligible, cancellation);
                     var scores = eligible.Select(c => c.totalDamage.Value).ToList();
                     summary = scores.Count == 0 ? "暂无无目押" : $"[{scores.Min():N0}, {scores.Max():N0}] {scores.Average():N0}";
                     if (strict) summary = $"可用 {eligible.Count}/{populationMembers.Count}  {summary}";
@@ -901,6 +906,7 @@ namespace Elements.Battle
                     if (this == null || cancellation.IsCancellationRequested)
                         return;
                     var time = System.DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                    if (lightweight && lightRecommendation != null) bestDamageText.text = lightRecommendation.Description;
                     var newHistoryEntry = $"{time}/{generation}: {summary}";
                     var historyLines = historyTexts.text.Split('\n').ToList();
                     historyLines.Insert(0, newHistoryEntry);
@@ -929,8 +935,9 @@ namespace Elements.Battle
                             lightRecommendation = baseline;
                             UnityMainThreadDispatcher.Instance().Enqueue(() =>
                             {
-                                if (this == null || cancellation.IsCancellationRequested || !switchSession.IsCurrent()) return;
+                                if (this == null || cancellation.IsCancellationRequested) return;
                                 bestDamageText.text = baseline.Description;
+                                historyTexts.text = "当前保留开关轴 " + baseline.Description;
                             });
                         }
                         catch (Exception ex) when (!cancellation.IsCancellationRequested)
@@ -976,19 +983,104 @@ namespace Elements.Battle
             gaThread.Start();
         }
 
-        private void SaveSeman()
+        private void TrackBestSemantic(List<SemanUBChromosome> eligible, CancellationTokenSource cancellation)
         {
-            if (bestGenes.Count == 0 || (strictSession != null && !strictSession.IsCurrent())) return;
-            var guildSettingData = MyGameCtrl.Instance.tempData.SettingData.GetCurrentPlayerGroup();
-            guildSettingData.SemanUBExecTimeData.Clear();
-            guildSettingData.SemanUBExecTimeData.AddRange(bestGenes);
-            GuildManager.SaveSettingData(MyGameCtrl.Instance.tempData.SettingData);
-            MainManager.Instance.WindowMessage("保存成功");
+            var candidate = eligible.OrderByDescending(c => c.totalDamage.Value).FirstOrDefault();
+            if (candidate == null || bestSemantic != null && candidate.totalDamage.Value <= bestSemantic.Score) return;
+            var result = new SemanticBest(candidate);
+            bestSemantic = result;
+            UnityMainThreadDispatcher.Instance().Enqueue(() =>
+            {
+                if (this == null || cancellation.IsCancellationRequested || bestSemantic != result) return;
+                SaveSeman(result.Lanes, result.Score.ToString("N0"), false);
+            });
         }
 
-        public void StopGA()
+        private void SaveSeman(List<List<int>> lanes, string score, bool finished, SemanticUbConversionSnapshot conversion = null)
         {
-            runCancellation?.Cancel();
+            bestDamageText.text = score;
+            for (int i = 0; i < lanes.Count; i++) bestGenesTexts[i].text = string.Join("\n", lanes[i]);
+            if (strictSession != null && !strictSession.IsCurrent()) return;
+            var settings = GuildManager.StaticsettingData;
+            var group = settings.GetCurrentPlayerGroup();
+            if (savedLanes != lanes)
+            {
+                // Only replace the five player lanes, not the boss lane.
+                var updated = lanes.ToList();
+                if (group.SemanUBExecTimeData != null) updated.AddRange(group.SemanUBExecTimeData.Skip(lanes.Count));
+                group.SemanUBExecTimeData = updated;
+                if (conversion != null)
+                {
+                    group.useSequenceUB = conversion.SemanticSequence != null;
+                    group.SemanUBSequenceData = conversion.SemanticSequence?.Select(item => item.Lane).ToList() ?? new List<int>();
+                }
+                try { GuildManager.SaveSettingData(settings); }
+                catch (Exception ex)
+                {
+                    MainManager.Instance.WindowMessage("语义 UB 未保存到磁盘：" + ex.GetBaseException().Message);
+                    return;
+                }
+                savedLanes = lanes;
+            }
+            if (!finished) return;
+
+            var launch = MainManager.Instance.GuildBattleData;
+            var live = MyGameCtrl.Instance.tempData;
+            var launchGroup = launch.SettingData.GetCurrentPlayerGroup();
+            live.SemanUBExecTimeList = launch.SemanUBExecTimeList = launchGroup.SemanUBExecTimeData = group.SemanUBExecTimeData;
+            if (conversion != null)
+            {
+                live.useSequenceUB = launch.useSequenceUB = launchGroup.useSequenceUB = group.useSequenceUB;
+                launchGroup.SemanUBSequenceData = group.SemanUBSequenceData;
+                live.SemanUBSequenceData = launch.SemanUBSequenceData = group.useSequenceUB ? group.SemanUBSequenceData : null;
+            }
+            if (GuildManager.Instance != null) GuildManager.Instance.RefreshAxisTeam(settings.currentPlayerGroupNum);
+            MainManager.Instance.WindowMessage($"已回填队伍 {settings.currentPlayerGroupNum + 1} 的语义 UB：{score}");
+        }
+
+        public void StopGA() => finishTask ??= FinishRun();
+
+        private async Task FinishRun()
+        {
+            if (!StopRun()) return;
+            if (!lightweightRun)
+            {
+                var best = bestSemantic;
+                if (best != null) SaveSeman(best.Lanes, best.Score.ToString("N0"), true);
+                return;
+            }
+
+            var selected = lightRecommendation;
+            var token = destroyCancellationToken;
+            SemanticUbConversionSnapshot conversion = null;
+            try
+            {
+                if (selected == null)
+                {
+                    MainManager.Instance.WindowMessage("本轮没有可用的开关轴，未改动语义 UB。");
+                    return;
+                }
+                if (selected.SemanticLanes == null)
+                {
+                    bestDamageText.text = "正在转换最终开关轴…";
+                    conversion = await strictSession.ConvertFinal(selected.Input, token);
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                bestDamageText.text = "开关轴未转换";
+                MainManager.Instance.WindowMessage("开关轴未转为语义 UB：" + ex.GetBaseException().Message);
+                return;
+            }
+            finally { if (!token.IsCancellationRequested) strictSession.RestoreLocalSource(); }
+            SaveSeman(selected.SemanticLanes ?? conversion.SemanticLanes, "开关轴 " + selected.Description, true, conversion);
+        }
+
+        private bool StopRun()
+        {
+            if (runCancellation == null || runCancellation.IsCancellationRequested) return false;
+            runCancellation.Cancel();
             if (ga != null && ga.IsRunning)
                 ga.Stop();
             remoteSimulator?.Dispose();
@@ -1000,6 +1092,7 @@ namespace Elements.Battle
                 gaThread = null;
             if (MyGameCtrl.Instance != null)
                 MyGameCtrl.Instance.IsGAUbMode = false;
+            return true;
         }
 
         public void CopyPopulation()
@@ -1023,12 +1116,12 @@ namespace Elements.Battle
 
         private void OnDestroy()
         {
-            StopGA();
+            StopRun();
         }
 
         private void OnApplicationQuit()
         {
-            StopGA();
+            StopRun();
         }
 
     }

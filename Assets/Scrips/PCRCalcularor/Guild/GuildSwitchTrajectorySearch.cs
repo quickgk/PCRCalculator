@@ -11,6 +11,7 @@ namespace PCRCaculator.Guild
         internal readonly BattleSimulationResponse[] Runs;
         internal readonly double Fitness;
         internal readonly decimal Damage;
+        internal List<List<int>> SemanticLanes;
         internal bool ReplayAttempted;
         private GuildSwitchMetrics metrics;
 

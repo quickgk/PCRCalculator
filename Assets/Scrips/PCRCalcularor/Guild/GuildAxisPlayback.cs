@@ -44,10 +44,8 @@ namespace PCRCaculator.Guild
             return null;
         }
 
-        public GuildAxisPlayback(GuildAxisPlan plan, int playerCount, Action<bool,int> applySwitches, Action<string> reportError)
+        public GuildAxisPlayback(GuildAxisPlan plan, Action<bool,int> applySwitches, Action<string> reportError)
         {
-            var error = Validate(plan, playerCount);
-            if (error != null) throw new ArgumentException(error, nameof(plan));
             this.plan = plan;
             switches = applySwitches ?? throw new ArgumentNullException(nameof(applySwitches));
             report = reportError ?? throw new ArgumentNullException(nameof(reportError));

@@ -144,7 +144,9 @@ namespace PCRCalculatorServer
                             ? BattleManager.Instance.StrictSwitchWindows : null,
                         // The legacy repeat aggregate is not an individual run and cannot verify a strategy.
                         StrictSwitchRun = groupSizes[requestMap[index]] == 1 && request.NeedsStrictSwitchRun
-                            ? BattleManager.Instance.GetStrictSwitchRun(currentSeed) : null
+                            ? BattleManager.Instance.GetStrictSwitchRun(currentSeed) : null,
+                        SemanticUbConversion = request.SemanticUbConversion is { } conversion
+                            ? BattleManager.Instance.semanubmanager.CaptureConversionSnapshot(conversion.IncludeSequence) : null
                     };
 
                     if (request.IsGuildBattle && request.IsSemanMode)

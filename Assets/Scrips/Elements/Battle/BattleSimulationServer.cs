@@ -222,6 +222,13 @@ namespace Elements.Battle
         MagicAttack
     }
 
+    public sealed class SemanticUbConversionOptions
+    {
+        public int SemanSkillType { get; set; }
+        public int SemanUbType { get; set; }
+        public bool IncludeSequence { get; set; }
+    }
+
     public class BattleSimulationResponse
     {
         public List<PCRCaculator.UnitData> PlayerList { get; set; }
@@ -263,6 +270,11 @@ namespace Elements.Battle
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
 #endif
         public StrictSwitchRun StrictSwitchRun { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+#if ENABLE_THREADING
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+#endif
+        public SemanticUbConversionSnapshot SemanticUbConversion { get; set; }
         public BattleResponseValidationData Validation { get; set; }
 
         // The opening and each actor's nth UB must admit the same switch setting in every run where that anchor occurs.
@@ -354,6 +366,11 @@ namespace Elements.Battle
         public StrictSwitchInput StrictSwitchInput { get; set; }
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public StrictSwitchBattleSetup StrictSwitchSetup { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+#if ENABLE_THREADING
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+#endif
+        public SemanticUbConversionOptions SemanticUbConversion { get; set; }
         internal bool NeedsStrictSwitchRun => CaptureStrictSwitchRun || StrictSwitchInput != null;
 
         public BattleSimulationRequest DeepClone()
@@ -365,6 +382,12 @@ namespace Elements.Battle
                 OptimizationTpDemand = this.OptimizationTpDemand,
                 RequireStrictSwitches = this.RequireStrictSwitches,
                 CaptureStrictSwitchRun = this.CaptureStrictSwitchRun,
+                SemanticUbConversion = this.SemanticUbConversion == null ? null : new SemanticUbConversionOptions
+                {
+                    SemanSkillType = this.SemanticUbConversion.SemanSkillType,
+                    SemanUbType = this.SemanticUbConversion.SemanUbType,
+                    IncludeSequence = this.SemanticUbConversion.IncludeSequence,
+                },
                 StrictSwitchSetup = this.StrictSwitchSetup != null ? new StrictSwitchBattleSetup
                 {
                     OpeningHp = this.StrictSwitchSetup.OpeningHp,
@@ -881,6 +904,8 @@ namespace Elements.Battle
                                 ? BattleManager.Instance.StrictSwitchWindows : null,
                             StrictSwitchRun = task.Request.RepeatCount <= 1 && task.Request.NeedsStrictSwitchRun
                                 ? BattleManager.Instance.GetStrictSwitchRun(currentSeed) : null,
+                            SemanticUbConversion = task.Request.SemanticUbConversion is { } conversion
+                                ? BattleManager.Instance.semanubmanager.CaptureConversionSnapshot(conversion.IncludeSequence) : null,
                             BattleFrames = battleFrames,
                             CurrentSeed = currentSeed,
                             TalentLevel = GuildManager.Instance.GetTalentLevelDescription(),

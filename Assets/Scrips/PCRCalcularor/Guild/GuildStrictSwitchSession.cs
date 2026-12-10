@@ -94,6 +94,7 @@ namespace PCRCaculator.Guild
         private static string SelectionKey(GuildSettingData settings, GuildPlayerGroupData group)
         {
             var team = JObject.FromObject(group);
+            ((JObject)team[nameof(group.playerData)]).Remove(nameof(AddedPlayerData.playerName));
             foreach (var field in new[] { "UBExecTimeData", "SemanUBExecTimeData", "SemanUBSequenceData", "useSequenceUB",
                 "useAutoMode", "useSetMode", "useSemanMode", "timeLineData" }) team.Remove(field);
             var randomRules = JObject.FromObject(settings.GetCurrentRandomData());
@@ -151,10 +152,34 @@ namespace PCRCaculator.Guild
             return GuildSwitchCandidate.SolveProbe(Seeds, runs);
         }
 
-        private async Task<BattleSimulationResponse[]> RunLocal(List<List<int>> sequence, StrictSwitchInput input, CancellationToken token)
+        internal async Task<SemanticUbConversionSnapshot> ConvertFinal(StrictSwitchInput input, CancellationToken token)
         {
-            var runs = new BattleSimulationResponse[Seeds.Length];
-            for (int i = 0; i < Seeds.Length; i++)
+            var options = new SemanticUbConversionOptions
+            {
+                SemanSkillType = settings.SemanSkillOn, SemanUbType = settings.SemanUBOn,
+                IncludeSequence = source.useSequenceUB,
+            };
+            using var recorder = remote == null ? null : new RemoteSimulator(remote);
+            var runs = recorder == null ? await RunLocal(null, input, token, options).ConfigureAwait(false)
+                : await recorder.ReplayStrictSwitches(input, new[] { Seeds[0] }, Target, TpDemand, token, options).ConfigureAwait(false);
+            var run = runs[0];
+            if (!run.Success || run.StrictSwitchRun.Error != null)
+                throw new InvalidOperationException(run.StrictSwitchRun.Error ?? "开关轴未完成战斗。");
+            return run.SemanticUbConversion;
+        }
+
+        internal void RestoreLocalSource()
+        {
+            if (remote != null) return;
+            game.tempData = source;
+            (game.IsAutoMode, game.IsSetMode, game.IsSemanMode) = (auto, set, semantic);
+        }
+
+        private async Task<BattleSimulationResponse[]> RunLocal(List<List<int>> sequence, StrictSwitchInput input,
+            CancellationToken token, SemanticUbConversionOptions conversion = null)
+        {
+            var runs = new BattleSimulationResponse[conversion == null ? Seeds.Length : 1];
+            for (int i = 0; i < runs.Length; i++)
             {
                 int seed = Seeds[i];
                 var completed = new TaskCompletionSource<BattleSimulationResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -166,14 +191,19 @@ namespace PCRCaculator.Guild
                     if (completed.Task.IsCompleted) return;
                     try
                     {
-                        if (!IsCurrent()) throw new InvalidOperationException("队伍或战斗配置已变更。");
                         var setup = source.WithStrictSwitches(random.WithFixedSeed(seed), openingHp, openingTp, Skipping, sequence, input);
                         game.RestartStrictSwitchRun(setup, auto, set, semantic, () =>
                         {
                             if (completed.Task.IsCompleted) return;
-                            try { completed.TrySetResult(SnapshotCurrent(input == null && semantic)); }
+                            try
+                            {
+                                var run = SnapshotCurrent(input == null && semantic);
+                                if (conversion != null)
+                                    run.SemanticUbConversion = BattleManager.Instance.semanubmanager.CaptureConversionSnapshot(conversion.IncludeSequence);
+                                completed.TrySetResult(run);
+                            }
                             catch (Exception ex) { completed.TrySetException(ex); }
-                        });
+                        }, conversion);
                     }
                     catch (Exception ex) { completed.TrySetException(ex); }
                 });
@@ -220,12 +250,15 @@ namespace PCRCaculator.Guild
     internal sealed class VerifiedGuildSwitch
     {
         internal readonly GuildSwitchMetrics Metrics;
+        internal readonly StrictSwitchInput Input;
+        internal List<List<int>> SemanticLanes;
         internal readonly decimal DamageSum;
         private readonly int sampleCount;
         private readonly byte[] bytes;
         internal string Description => $"{DamageSum / sampleCount:N0}  {Metrics.OperationRows} 行";
         internal VerifiedGuildSwitch(GuildStrictSwitchArtifact artifact, byte[] bytes)
         {
+            Input = artifact.Input;
             sampleCount = artifact.Seeds.Length;
             this.bytes = bytes;
             var anchorsBySeed = artifact.Proofs.Select(proof => (IReadOnlyList<int>)proof.Anchors).ToArray();

@@ -31,6 +31,13 @@ namespace PCRCaculator
             server = OfflineServerManager.Acquire();
         }
 
+        internal RemoteSimulator(RemoteSimulator source)
+        {
+            taskToken = lifetime.Token;
+            server = source.server;
+            request = source.request;
+        }
+
         internal static string GetServerContext()
         {
 #if UNITY_5_3_OR_NEWER
@@ -294,12 +301,10 @@ namespace PCRCaculator
         }
 
         internal async Task<BattleSimulationResponse[]> ReplayStrictSwitches(
-            StrictSwitchInput input, IReadOnlyList<int> seeds, SemanOptimizationTarget target, int tpDemand, CancellationToken token)
+            StrictSwitchInput input, IReadOnlyList<int> seeds, SemanOptimizationTarget target, int tpDemand, CancellationToken token,
+            SemanticUbConversionOptions conversion = null)
         {
             if (input == null) throw new ArgumentNullException(nameof(input));
-            var fixedSeeds = seeds?.ToArray();
-            if (fixedSeeds == null || fixedSeeds.Length == 0 || fixedSeeds.Distinct().Count() != fixedSeeds.Length)
-                throw new ArgumentException("纯开关复核需要非空且不重复的固定种子清单。", nameof(seeds));
 
             var candidate = CreateOptimizationRequest(target, tpDemand);
             candidate["IsSemanMode"] = false;
@@ -314,10 +319,14 @@ namespace PCRCaculator
             candidate["CaptureStrictSwitchRun"] = true;
             candidate["StrictSwitchInput"] = JObject.FromObject(input);
             candidate["NeedOnceResult"] = true;
+            if (conversion != null)
+                candidate["SemanticUbConversion"] = JObject.FromObject(conversion);
 
-            var requests = WithFixedSeeds(candidate, fixedSeeds);
+            var requests = WithFixedSeeds(candidate, seeds);
             var results = await Send(requests, token).ConfigureAwait(false);
             ValidateOptimizationResults(requests, results, semantic: false);
+            if (conversion != null && results[0].SemanticUbConversion == null)
+                throw new InvalidOperationException("脱机模拟未返回语义 UB 转换记录，请更新 server 程序。");
             return results;
         }
 

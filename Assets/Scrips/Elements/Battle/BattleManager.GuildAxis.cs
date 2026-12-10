@@ -254,7 +254,7 @@ namespace Elements.Battle
                 MainManager.Instance?.WindowMessage(lineEnd < 0 ? reason : reason.Substring(0, lineEnd) + " 行失败");
             }
             if (error != null) { Report(error); return false; }
-            var axis = new GuildAxisPlayback(plan, team.Length, (auto, mask) => {
+            var axis = new GuildAxisPlayback(plan, (auto, mask) => {
                 game.IsAutoMode = auto;
 #if UNITY_5_3_OR_NEWER
                 PCRCaculator.Battle.BattleUIManager.Instance?.AutoToggle?.SetIsOnWithoutNotify(auto);

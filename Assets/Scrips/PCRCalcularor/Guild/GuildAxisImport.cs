@@ -252,7 +252,7 @@ namespace PCRCaculator.Guild
             group.SemanUBSequenceData = new List<int>();
             group.useSequenceUB = group.useSemanMode = group.useSetMode = group.useAutoMode = false;
             group.importedAxis = parsed.plan; group.importedAxisText = text;
-            var updated = SettingData.WithImportedTeam(number, group);
+            var updated = SettingData.WithTeam(number, group);
             SaveManager.SaveAtomically(updated);
             staticsettingData = updated;
             RefreshAxisTeam(number - 1);

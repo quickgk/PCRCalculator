@@ -3480,11 +3480,6 @@ namespace PCRCaculator.Guild
             //guildRandomDatas = new List<GuildRandomData>();
             //guildRandomDatas.Add(new GuildRandomData());
         }
-        public GuildSettingData WithImportedTeam(int number, GuildPlayerGroupData group)
-        {
-            if (number < 1 || number > 9999 || group?.importedAxis == null) throw new ArgumentException("目标队伍号或操作轴无效。");
-            return WithTeam(number, group);
-        }
         internal GuildPlayerGroupData SaveRecordedTeam(int slot, GuildAxisPlan expected, List<List<float>> frames, int seed)
         {
             if (expected == null || (uint)slot >= (uint)guildPlayerGroupDatas.Count) return null;
@@ -3498,7 +3493,7 @@ namespace PCRCaculator.Guild
             guildPlayerGroupDatas[slot] = group;
             return group;
         }
-        private GuildSettingData WithTeam(int number, GuildPlayerGroupData group)
+        internal GuildSettingData WithTeam(int number, GuildPlayerGroupData group)
         {
             var copy = (GuildSettingData)MemberwiseClone();
             copy.guildPlayerGroupDatas = new List<GuildPlayerGroupData>(guildPlayerGroupDatas);

@@ -41,8 +41,6 @@ namespace PCRCaculator.Guild
         // element of that prefix is an error, not a seed which legitimately missed an anchor.
         internal static GuildStrictSwitchEvaluation Evaluate(IReadOnlyList<int> seeds, IReadOnlyList<StrictSwitchRun> completedRuns)
         {
-            if (seeds == null || seeds.Count == 0 || new HashSet<int>(seeds).Count != seeds.Count)
-                return Failed("无目押评估需要非空且不重复的固定种子清单。");
             if (completedRuns == null || completedRuns.Count > seeds.Count)
                 return Failed("无目押评估返回的样本数量无效。");
 
