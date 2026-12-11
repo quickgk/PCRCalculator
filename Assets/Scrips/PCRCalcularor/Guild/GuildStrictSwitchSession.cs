@@ -29,6 +29,7 @@ namespace PCRCaculator.Guild
         internal readonly bool Skipping;
         internal readonly int[] Seeds;
         internal readonly string ContextKey;
+        internal string RetentionKey => Fingerprint(new { ContextKey, Seeds }).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         private readonly GuildRandomData random;
 
         internal GuildStrictSwitchSession(MyGameCtrl game, SemanOptimizationTarget target, int tpDemand,

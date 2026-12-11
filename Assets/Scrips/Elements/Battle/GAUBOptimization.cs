@@ -822,7 +822,6 @@ namespace Elements.Battle
             // Fixed UB prefixes are evaluated by the semantic search.
             var trajectory = lightweight && prefix.All(lane => lane.Count == 0)
                 ? new GuildSwitchTrajectorySearch(switchSession.Seeds[0]) : null;
-            string baselineStatus = "";
             MyGameCtrl.Instance.IsGAUbMode = true;
 
             ga.GenerationRan += delegate
@@ -869,7 +868,7 @@ namespace Elements.Battle
                              c.Metrics.TotalPresses < lightRecommendation.Metrics.TotalPresses))
                         .OrderByDescending(c => c.Damage).ThenBy(c => c.Metrics.OperationRows).ThenBy(c => c.Metrics.TotalPresses)
                         .FirstOrDefault();
-                    summary = retention.Baseline == null ? baselineStatus : "当前保留轴 " + retention.Baseline.Description;
+                    summary = retention.Baseline == null ? $"本代候选开关轴 {options.Count} 个" : "当前保留轴 " + retention.Baseline.Description;
                     if (lightRecommendation != null && lightRecommendation != retention.Baseline)
                         summary += "  当前备选轴 " + lightRecommendation.Description;
                     if (next != null)
@@ -928,22 +927,24 @@ namespace Elements.Battle
                 {
                     if (retention != null)
                     {
+                        string status;
                         try
                         {
                             retention.Prepare(cancellation.Token).GetAwaiter().GetResult();
-                            var baseline = retention.Baseline;
-                            lightRecommendation = baseline;
-                            UnityMainThreadDispatcher.Instance().Enqueue(() =>
-                            {
-                                if (this == null || cancellation.IsCancellationRequested) return;
-                                bestDamageText.text = baseline.Description;
-                                historyTexts.text = "当前保留开关轴 " + baseline.Description;
-                            });
+                            lightRecommendation = retention.Baseline;
+                            status = "当前保留开关轴 " + lightRecommendation.Description;
                         }
                         catch (Exception ex) when (!cancellation.IsCancellationRequested)
                         {
-                            baselineStatus = "无同条件基准：" + ex.GetBaseException().Message;
+                            status = "无同条件基准：" + ex.GetBaseException().Message;
                         }
+                        var baseline = retention.Baseline;
+                        UnityMainThreadDispatcher.Instance().Enqueue(() =>
+                        {
+                            if (this == null || cancellation.IsCancellationRequested) return;
+                            if (baseline != null) bestDamageText.text = baseline.Description;
+                            historyTexts.text = status;
+                        });
                     }
                     algorithm.Start();
                 }

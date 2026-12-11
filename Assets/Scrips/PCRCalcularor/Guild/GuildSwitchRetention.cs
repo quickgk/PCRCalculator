@@ -11,7 +11,8 @@ namespace PCRCaculator.Guild
     internal sealed class GuildSwitchRetention
     {
         private readonly GuildStrictSwitchSession session;
-        private readonly string path, alternativePath;
+        private readonly string scopeDirectory, legacyPath, alternativePath;
+        private string path;
         private VerifiedGuildSwitch alternative;
         internal VerifiedGuildSwitch Baseline { get; private set; }
 
@@ -20,16 +21,27 @@ namespace PCRCaculator.Guild
             this.session = session;
             var directory = Path.Combine(Application.persistentDataPath, "SwitchAxes");
             var slot = $"Slot-{session.Slot}";
-            path = Path.Combine(directory, slot + ".xlsx");
+            scopeDirectory = Path.Combine(directory, $"{slot}-{session.RetentionKey}");
+            legacyPath = Path.Combine(directory, slot + ".xlsx");
             alternativePath = Path.Combine(directory, "Alternatives", $"{slot}-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.xlsx");
         }
 
         internal async Task Prepare(CancellationToken token)
         {
-            if (File.Exists(path))
+            if (Directory.Exists(scopeDirectory))
+                path = Directory.EnumerateFiles(scopeDirectory, "*.xlsx").OrderByDescending(file => file, StringComparer.Ordinal).FirstOrDefault();
+            if (path == null && File.Exists(legacyPath)) path = legacyPath;
+            if (path != null)
             {
-                Baseline = await session.VerifyWorkbook(File.ReadAllBytes(path), token).ConfigureAwait(false);
-                return;
+                try
+                {
+                    Baseline = await session.VerifyWorkbook(File.ReadAllBytes(path), token).ConfigureAwait(false);
+                    return;
+                }
+                catch (InvalidDataException)
+                {
+                    // An incompatible or unreproducible workbook cannot serve as a baseline.
+                }
             }
 
             var reference = await session.Evaluate(null, token).ConfigureAwait(false);
@@ -39,6 +51,7 @@ namespace PCRCaculator.Guild
             if (windows.Input == null)
                 throw new InvalidDataException(windows.Error ?? windows.PlanError ?? $"原轴有 {windows.ViolationCount} 个违规窗口。");
             var verified = await session.VerifyCandidate(windows, reference, token).ConfigureAwait(false);
+            path = Path.Combine(scopeDirectory, $"{DateTime.UtcNow.Ticks:D19}.xlsx");
             await Commit(verified, path, null, token).ConfigureAwait(false);
             Baseline = verified;
         }
@@ -55,10 +68,10 @@ namespace PCRCaculator.Guild
             if (!CanRecommend(candidate.DamageSum, candidate.Metrics)) return null;
             if (Baseline == null || candidate.DamageSum == Baseline.DamageSum)
             {
-                string reason = Baseline == null ? "无同条件基准" : "同伤少行";
+                string reason = Baseline == null ? "" : "同伤少行，";
                 await Commit(candidate, alternativePath, alternative, token).ConfigureAwait(false);
                 alternative = candidate;
-                return $"{reason}，已自动保存备选轴（{alternativePath}）";
+                return $"{reason}已自动保存备选轴（{alternativePath}）";
             }
             await Commit(candidate, path, Baseline, token).ConfigureAwait(false);
             Baseline = candidate;
