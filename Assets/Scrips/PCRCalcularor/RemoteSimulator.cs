@@ -11,6 +11,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
+using System.Net.Http;
 
 namespace PCRCaculator
 {
@@ -151,6 +152,8 @@ namespace PCRCaculator
                 RedirectStandardError = true,
                 CreateNoWindow = true
             };
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOTNET_BUNDLE_EXTRACT_BASE_DIR")))
+                info.EnvironmentVariables["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = Path.Combine(directory, ".net_extract");
 #if UNITY_5_3_OR_NEWER
             // The companion's own save file may select a different database version.
             if (MainManager.Instance != null && MainManager.Instance.Version != null)
@@ -265,6 +268,12 @@ namespace PCRCaculator
             List<List<int>> sequence, SemanOptimizationTarget target, int tpDemand, IReadOnlyList<int> seeds, CancellationToken token)
         {
             return EvaluateSeman(sequence, target, tpDemand, seeds, token);
+        }
+
+        internal IReadOnlyList<int> GetExpectedDamageSeeds()
+        {
+            return LazyInitializer.EnsureInitialized(ref expectedDamageSeeds, ref expectedDamageSeedLock,
+                () => CreateSeedSet(ConfiguredSeed(request["Settings"] as JObject), ExpectedDamageSampleCount));
         }
 
         private async Task<BattleSimulationResponse[]> EvaluateSeman(
@@ -392,7 +401,7 @@ namespace PCRCaculator
         {
             using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, taskToken))
             {
-                var json = await server.Send(requests.ToString(), linked.Token).ConfigureAwait(false);
+                var json = await server.Send(requests.ToString(Formatting.None), linked.Token).ConfigureAwait(false);
                 return JsonConvert.DeserializeObject<BattleSimulationResponse[]>(json)
                     ?? throw new InvalidOperationException("脱机模拟返回了空结果。");
             }
@@ -405,6 +414,98 @@ namespace PCRCaculator
             // A task owns its requests, not the shared companion process.
             lifetime.Cancel();
             lifetime.Dispose();
+        }
+
+        internal async Task<JObject> StartServerOptimization(
+            List<List<int>> allowedValues, List<List<int>> fixedPrefix, List<List<int>> initialSuffix,
+            int populationMin, int populationMax, SemanOptimizationTarget target, int tpDemand,
+            bool strictSwitches, bool lightweightSwitches, IReadOnlyList<int> seeds, int maxConcurrency,
+            decimal? baselineDamageSum, int? baselineOperationRows, CancellationToken token)
+        {
+            var payload = new JObject
+            {
+                ["Template"] = request.DeepClone(),
+                ["AllowedValues"] = JArray.FromObject(allowedValues),
+                ["FixedPrefix"] = JArray.FromObject(fixedPrefix),
+                ["InitialSuffix"] = JArray.FromObject(initialSuffix),
+                ["PopulationMin"] = populationMin,
+                ["PopulationMax"] = populationMax,
+                ["Target"] = (int)target,
+                ["TpDemand"] = tpDemand,
+                ["StrictSwitches"] = strictSwitches,
+                ["LightweightSwitches"] = lightweightSwitches,
+                ["Seeds"] = seeds != null && seeds.Count > 0 ? JArray.FromObject(seeds) : new JArray(),
+                ["MaxConcurrency"] = maxConcurrency,
+                ["BaselineDamageSum"] = baselineDamageSum.HasValue ? (JToken)baselineDamageSum.Value : JValue.CreateNull(),
+                ["BaselineOperationRows"] = baselineOperationRows.HasValue ? (JToken)baselineOperationRows.Value : JValue.CreateNull(),
+            };
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, taskToken))
+            {
+                var json = await server.Send(payload.ToString(Formatting.None), linked.Token, "/optimize/jobs").ConfigureAwait(false);
+                return JObject.Parse(json);
+            }
+        }
+
+        internal async Task<JObject> PollServerOptimization(string jobId, CancellationToken token)
+        {
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, taskToken))
+            {
+                var json = await server.SendRequest(HttpMethod.Get, $"/optimize/jobs/{jobId}", null, linked.Token).ConfigureAwait(false);
+                return JObject.Parse(json);
+            }
+        }
+
+        internal async Task<JArray> FetchServerPopulation(string jobId, CancellationToken token)
+        {
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, taskToken))
+            {
+                var json = await server.SendRequest(HttpMethod.Get, $"/optimize/jobs/{jobId}/population", null, linked.Token).ConfigureAwait(false);
+                return JArray.Parse(json);
+            }
+        }
+
+        internal static async Task<JArray> TryFetchServerPopulationAsync(string jobId, TimeSpan timeout)
+        {
+            if (string.IsNullOrEmpty(jobId)) return null;
+            var session = OfflineServerManager.TryGetCurrent();
+            if (session == null) return null;
+            using (var cts = new CancellationTokenSource(timeout))
+            {
+                var json = await session.SendRequest(HttpMethod.Get, $"/optimize/jobs/{jobId}/population", null, cts.Token).ConfigureAwait(false);
+                return JArray.Parse(json);
+            }
+        }
+
+        internal async Task UpdateServerOptimizationBaseline(
+            string jobId, decimal? baselineDamageSum, int? baselineOperationRows, CancellationToken token)
+        {
+            if (string.IsNullOrEmpty(jobId)) return;
+            var payload = new JObject
+            {
+                ["BaselineDamageSum"] = baselineDamageSum.HasValue ? (JToken)baselineDamageSum.Value : JValue.CreateNull(),
+                ["BaselineOperationRows"] = baselineOperationRows.HasValue ? (JToken)baselineOperationRows.Value : JValue.CreateNull(),
+            };
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, taskToken))
+            {
+                await server.Send(payload.ToString(Formatting.None), linked.Token, $"/optimize/jobs/{jobId}/baseline").ConfigureAwait(false);
+            }
+        }
+
+        internal void StopServerOptimization(string jobId)
+        {
+            if (string.IsNullOrEmpty(jobId)) return;
+            var capturedServer = server;
+            Task.Run(async () =>
+            {
+                try
+                {
+                    using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2)))
+                        await capturedServer.SendRequest(HttpMethod.Delete, $"/optimize/jobs/{jobId}", null, timeout.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+            });
         }
     }
 }

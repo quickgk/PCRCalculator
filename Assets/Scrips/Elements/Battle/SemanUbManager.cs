@@ -743,6 +743,9 @@ namespace Elements.Battle
 
         private Queue<UbStatus>[] queues;
         public List<int> UBNums { get; private set; } = CreateUbCounts();
+        public List<int> SkillExecCounts { get; private set; } = CreateSkillExecCounts();
+        private readonly int[] activeSkillIds = new int[5];
+        private readonly bool[] skillActionCounted = new bool[5];
 
         private List<UbRecord> auto2seman = new List<UbRecord>();
         private List<List<int>> auto2semanAll = CreateEmptyLanes();
@@ -761,6 +764,7 @@ namespace Elements.Battle
         private bool IsActive => executionEnabled || recordingEnabled;
 
         private static List<int> CreateUbCounts() => new List<int> { 0, 0, 0, 0, 0 };
+        private static List<int> CreateSkillExecCounts() => new List<int>(new int[15]);
 
         private static List<List<int>> CreateEmptyLanes() => Enumerable.Range(0, 5)
             .Select(_ => new List<int>())
@@ -787,6 +791,9 @@ namespace Elements.Battle
             players = new List<UnitCtrl>();
             queues = null;
             UBNums = CreateUbCounts();
+            SkillExecCounts = CreateSkillExecCounts();
+            Array.Clear(activeSkillIds, 0, activeSkillIds.Length);
+            Array.Clear(skillActionCounted, 0, skillActionCounted.Length);
             auto2seman = new List<UbRecord>();
             auto2semanAll = CreateEmptyLanes();
             auto2semanSequenceMode = false;
@@ -806,6 +813,9 @@ namespace Elements.Battle
             ubSequence = NormalizeSequence(sequence);
             ubSequenceIndex = 0;
             UBNums = CreateUbCounts();
+            SkillExecCounts = CreateSkillExecCounts();
+            Array.Clear(activeSkillIds, 0, activeSkillIds.Length);
+            Array.Clear(skillActionCounted, 0, skillActionCounted.Length);
             if (ublists == null || ublists.Count == 0)
             {
                 executionEnabled = false;
@@ -910,11 +920,28 @@ namespace Elements.Battle
             }
         }
 
-        public void OnSkillEffectCallBack(int unitPos, int skill)
+        public void OnSkillEffectCallBack(int unitPos, int skill, bool isExec = false, int rawSkillId = 0)
         {
             if (!IsActive) return;
             if (skill == 1) // ignore ub
                 return;
+            if (unitPos >= 0 && unitPos < 5 && rawSkillId > 1)
+            {
+                if (!isExec)
+                {
+                    activeSkillIds[unitPos] = rawSkillId;
+                    skillActionCounted[unitPos] = false;
+                }
+                else if (!skillActionCounted[unitPos] && activeSkillIds[unitPos] == rawSkillId)
+                {
+                    int kind = rawSkillId / 100 % 10;
+                    int id = rawSkillId % 10;
+                    int slot = kind == 1 ? 2 : (id == 2 ? 0 : 1);
+                    SkillExecCounts[unitPos * 3 + slot]++;
+                    skillActionCounted[unitPos] = true;
+                }
+            }
+
             if (recordingEnabled)
             {
                 foreach (var ub in auto2seman)
@@ -1102,8 +1129,8 @@ namespace Elements.Battle
         {
             if (!IsActive || unit == null || !subscribedUnits.Add(unit)) return;
             // unit.SemanOnTPChanged += (unitId, energy) => OnTpChangeCallBack(unitPos, energy);
-            unit.SemanOnStartAction += (unitId, skill) => OnSkillEffectCallBack(unitPos, skill2Id(skill));
-            unit.SemanOnExecAction += (unitId, skill) => OnSkillEffectCallBack(unitPos, skill2Id(skill));
+            unit.SemanOnStartAction += (unitId, skill) => OnSkillEffectCallBack(unitPos, skill2Id(skill), isExec: false, rawSkillId: skill);
+            unit.SemanOnExecAction += (unitId, skill) => OnSkillEffectCallBack(unitPos, skill2Id(skill), isExec: true, rawSkillId: skill);
             unit.SemanOnChangeState += (unitId, state) => OnChangeStateCallBack(unitPos, state);
             unit.SemanOnEventCallback += (unitId, buffDebuff) => OnEventCallBack(unitPos, buffDebuff);
         }

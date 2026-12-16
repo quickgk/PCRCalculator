@@ -36,8 +36,153 @@ namespace PCRCalculatorServer
             this.serverOptions = serverOptions ?? throw new ArgumentNullException(nameof(serverOptions));
         }
 
+        [HttpPost("/optimize/jobs")]
+        public ActionResult<ServerOptimizationStatus> StartOptimizationJob([FromBody] ServerOptimizationStartRequest request)
+        {
+            try
+            {
+                return Ok(OptimizationJobManager.Start(request));
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(ex.Message);
+            }
+        }
+
+        [HttpGet("/optimize/jobs/{jobId}")]
+        public ActionResult<ServerOptimizationStatus> GetOptimizationJob(string jobId)
+        {
+            var status = OptimizationJobManager.GetStatus(jobId);
+            return status == null ? NotFound("Optimization job not found.") : Ok(status);
+        }
+
+        [HttpGet("/optimize/jobs/{jobId}/population")]
+        public ActionResult<List<ServerPopulationEntry>> GetOptimizationPopulation(string jobId)
+        {
+            var entries = OptimizationJobManager.GetPopulation(jobId);
+            return entries == null ? NotFound("Optimization job not found.") : Ok(entries);
+        }
+
+        [HttpPost("/optimize/jobs/{jobId}/baseline")]
+        public IActionResult UpdateOptimizationBaseline(string jobId, [FromBody] ServerBaselineUpdateRequest request)
+        {
+            if (request == null) return BadRequest("Missing baseline payload.");
+            return OptimizationJobManager.UpdateBaseline(jobId, request) ? NoContent() : NotFound("Optimization job not found.");
+        }
+
+        [HttpDelete("/optimize/jobs/{jobId}")]
+        public IActionResult StopOptimizationJob(string jobId)
+        {
+            OptimizationJobManager.Stop(jobId);
+            return NoContent();
+        }
+
         [HttpPost("/simulate")]
         public async Task<BattleSimulationResponse[]> Simulate(BattleSimulationRequest[] battleRequest)
+        {
+            return await SimulateInternal(battleRequest, serverOptions.DebugMode);
+        }
+
+        internal static Task<BattleSimulationResponse> SimulateSingleAsync(BattleSimulationRequest request, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var tcs = new TaskCompletionSource<BattleSimulationResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            controller.DispatchTask(
+                request,
+                () =>
+                {
+                    try { tcs.TrySetResult(CaptureCurrentThreadResponse(request, allowStrictSwitchRun: true)); }
+                    catch (Exception ex)
+                    {
+                        Debug.LogError($"[BattleSimulationServer] ✗ 获取战斗结果失败: {ex.Message}\n{ex.StackTrace}");
+                        tcs.TrySetResult(CreateFailedResponse($"获取战斗结果失败: {ex.Message}"));
+                    }
+                },
+                ex =>
+                {
+                    Debug.LogError($"[BattleSimulationServer] StartByServer 失败: {ex.Message}\n{ex.StackTrace}");
+                    tcs.TrySetResult(CreateFailedResponse($"StartByServer 失败: {ex.Message}"));
+                });
+            return tcs.Task;
+        }
+
+        private static BattleSimulationResponse CaptureCurrentThreadResponse(BattleSimulationRequest request, bool allowStrictSwitchRun)
+        {
+            var battleResult = BattleManager.Instance.battleResult;
+            var totalDamage = GuildCalculator.Instance.GetTotalDamage();
+            var battleFrames = BattleHeaderController.CurrentFrameCount;
+            var battleStats = MyGameCtrl.Instance.BattleStats;
+            battleStats.CaptureActionProgressSnapshot(battleFrames);
+
+            var currentSeed = MyGameCtrl.Instance.CurrentSeedForSave;
+            bool isOptimization = request.OptimizationTarget != SemanOptimizationTarget.None;
+            var playerList = isOptimization ? null : MyGameCtrl.Instance.tempData.playerList;
+            var enemyList = isOptimization ? null : MyGameCtrl.Instance.tempData.enemyList;
+
+            OnceResultData onceResult = null;
+            if (request.NeedOnceResult)
+            {
+                var BattleResult = GuildCalculator.Instance.BattleResult;
+                List<string> errorList = new List<string>();
+                List<List<float>> ubExecTime = GuildCalculator.Instance.CreateUBExecTimeData();
+                var scheduledUb = MyGameCtrl.Instance.tempData.UBExecTimeList;
+                for (int i = 0; i < 5; i++)
+                {
+                    if (ubExecTime.Count > i && scheduledUb != null && scheduledUb.Count > i)
+                    {
+                        if (scheduledUb[i] != null && scheduledUb[i].Count != ubExecTime[i].Count)
+                            errorList.Add(MyGameCtrl.Instance.playerUnitCtrl[i].UnitName + "的某个UB释放失败！");
+                    }
+                }
+                var currentFrame = BattleHeaderController.CurrentFrameCount;
+                int additionalTime = BattleResult == eBattleResult.WIN ? 20 : 0;
+                var backTime = Mathf.CeilToInt((MyGameCtrl.Instance.tempData.SettingData.limitTime * 60 - currentFrame) / 60.0f) + additionalTime;
+                string prefix = BattleResult == eBattleResult.WIN ? "返" : "剩";
+                onceResult = new OnceResultData
+                {
+                    id = 0,
+                    exceptDamage = GuildCalculator.Instance.totalDamageExcept.Expect,
+                    criticalEX = GuildCalculator.Instance.totalDamageCriEX,
+                    currentDamage = totalDamage,
+                    randomSeed = MyGameCtrl.Instance.CurrentSeedForSave,
+                    backTime = backTime,
+                    backTimeText = $"{prefix}{backTime}s",
+                    warnings = errorList,
+                    BattleResult = BattleResult,
+                };
+            }
+
+            var res = new BattleSimulationResponse
+            {
+                PlayerList = playerList,
+                EnemyList = enemyList,
+                Success = true,
+                Message = "战斗模拟完成",
+                Stats = request.CalcStats != 0 || battleStats.NeedsActionProgressSnapshots()
+                    ? battleStats.ToBattleStatsData() : null,
+                BattleFrames = battleFrames,
+                CurrentSeed = currentSeed,
+                TalentLevel = isOptimization ? null : GuildManager.Instance.GetTalentLevelDescription(),
+                TalentSkill = isOptimization ? null : GuildManager.Instance.GetFinalTalentSkillNodeDescription(),
+                TeamSkill = isOptimization ? null : GuildManager.Instance.GetFinalTeamSkillNodeDescription(),
+                Result = battleResult,
+                OnceResult = onceResult,
+                OptimizationFitness = GetOptimizationFitness(request),
+                StrictSwitchWindows = request.RequireStrictSwitches ? BattleManager.Instance.StrictSwitchWindows : null,
+                StrictSwitchRun = allowStrictSwitchRun && request.NeedsStrictSwitchRun
+                    ? BattleManager.Instance.GetStrictSwitchRun(currentSeed) : null,
+                SemanticUbConversion = request.SemanticUbConversion is { } conversion
+                    ? BattleManager.Instance.semanubmanager.CaptureConversionSnapshot(conversion.IncludeSequence) : null
+            };
+            if (request.IsGuildBattle && request.IsSemanMode)
+            {
+                res.SemanUBNum = BattleManager.Instance.semanubmanager.UBNums;
+                res.SemanSkillCounts = BattleManager.Instance.semanubmanager.SkillExecCounts;
+            }
+            return res;
+        }
+
+        internal static async Task<BattleSimulationResponse[]> SimulateInternal(BattleSimulationRequest[] battleRequest, bool debugMode = false)
         {
             battleRequest ??= Array.Empty<BattleSimulationRequest>();
 
@@ -48,7 +193,7 @@ namespace PCRCalculatorServer
                 return AggregateResponses(battleRequest.Length, groupSizes, requestMap, Array.Empty<BattleSimulationResponse>());
             }
 
-            if (serverOptions.DebugMode)
+            if (debugMode)
             {
                 foreach (var request in expandedRequests)
                 {
@@ -72,90 +217,7 @@ namespace PCRCalculatorServer
                 // 获取战斗结果
                 try
                 {
-                    var request = expandedRequests[index];
-                    var battleResult = BattleManager.Instance.battleResult;
-
-                    var totalDamage = GuildCalculator.Instance.GetTotalDamage();
-
-                    var battleFrames = BattleHeaderController.CurrentFrameCount;
-                    var battleStats = MyGameCtrl.Instance.BattleStats;
-                    battleStats.CaptureActionProgressSnapshot(battleFrames);
-
-                    var currentSeed = MyGameCtrl.Instance.CurrentSeedForSave;
-                    var playerList = MyGameCtrl.Instance.tempData.playerList;
-                    var enemyList = MyGameCtrl.Instance.tempData.enemyList;
-
-                    OnceResultData onceResult = null;
-
-                    if (request.NeedOnceResult)
-                    {
-                        var BattleResult = GuildCalculator.Instance.BattleResult;
-
-                        List<string> errorList = new List<string>();
-                        List<List<float>> ubExecTime = GuildCalculator.Instance.CreateUBExecTimeData();
-                        var scheduledUb = MyGameCtrl.Instance.tempData.UBExecTimeList;
-                        for (int i = 0; i < 5; i++)
-                        {
-                            if (ubExecTime.Count > i && scheduledUb != null && scheduledUb.Count > i)
-                            {
-                                if (scheduledUb[i] != null && scheduledUb[i].Count != ubExecTime[i].Count)
-                                {
-                                    errorList.Add(MyGameCtrl.Instance.playerUnitCtrl[i].UnitName + "的某个UB释放失败！");
-                                }
-                            }
-                        }
-                        var currentFrame = BattleHeaderController.CurrentFrameCount;
-                        int additionalTime = (BattleResult == eBattleResult.WIN && true) ? 20 : 0;
-                        var backTime = Mathf.CeilToInt((MyGameCtrl.Instance.tempData.SettingData.limitTime * 60 - currentFrame) / 60.0f) + additionalTime;
-                        string prefix = true ? (BattleResult == eBattleResult.WIN ? "返" : "剩") : "剩";
-                        var detail = $"{prefix}{backTime}s";
-                        onceResult = new OnceResultData
-                        {
-                            id = 0,
-                            exceptDamage = GuildCalculator.Instance.totalDamageExcept.Expect,
-                            criticalEX = GuildCalculator.Instance.totalDamageCriEX,
-                            currentDamage = totalDamage,
-                            randomSeed = MyGameCtrl.Instance.CurrentSeedForSave,
-                            backTime = backTime,
-                            backTimeText = detail,
-                            warnings = errorList,
-                            BattleResult = BattleResult,
-                        };
-                    }
-
-                    response[index] = new BattleSimulationResponse
-                    {
-                        PlayerList = playerList,
-                        EnemyList = enemyList,
-                        Success = true,
-                        Message = "战斗模拟完成",
-                        Stats = request.CalcStats != 0 || battleStats.NeedsActionProgressSnapshots()
-                            ? battleStats.ToBattleStatsData()
-                            : null,
-                        BattleFrames = battleFrames,
-                        CurrentSeed = currentSeed,
-                        TalentLevel = GuildManager.Instance.GetTalentLevelDescription(),
-                        TalentSkill = GuildManager.Instance.GetFinalTalentSkillNodeDescription(),
-                        TeamSkill = GuildManager.Instance.GetFinalTeamSkillNodeDescription(),
-                        Result = battleResult,
-                        OnceResult = onceResult,
-                        OptimizationFitness = GetOptimizationFitness(request),
-                        StrictSwitchWindows = request.RequireStrictSwitches
-                            ? BattleManager.Instance.StrictSwitchWindows : null,
-                        // The legacy repeat aggregate is not an individual run and cannot verify a strategy.
-                        StrictSwitchRun = groupSizes[requestMap[index]] == 1 && request.NeedsStrictSwitchRun
-                            ? BattleManager.Instance.GetStrictSwitchRun(currentSeed) : null,
-                        SemanticUbConversion = request.SemanticUbConversion is { } conversion
-                            ? BattleManager.Instance.semanubmanager.CaptureConversionSnapshot(conversion.IncludeSequence) : null
-                    };
-
-                    if (request.IsGuildBattle && request.IsSemanMode)
-                    {
-                        response[index].SemanUBNum = BattleManager.Instance.semanubmanager.UBNums;
-                    }
-
-                    // Debug.Log($"[BattleSimulationServer] ✓ 战斗结果获取成功: Result={battleResult}, Damage={totalDamage}, Frames={battleFrames}, Seed={currentSeed}");
-
+                    response[index] = CaptureCurrentThreadResponse(expandedRequests[index], groupSizes[requestMap[index]] == 1);
                 }
                 catch (Exception ex)
                 {
@@ -168,7 +230,7 @@ namespace PCRCalculatorServer
                 }
             }
 
-            if (serverOptions.DebugMode)
+            if (debugMode)
             {
                 foreach (var req in expandedRequests)
                     Debug.Log($"[BattleSimulationServer] 战斗请求：{JsonSerializer.Serialize(req, DebugJsonOptions)}");
@@ -282,6 +344,7 @@ namespace PCRCalculatorServer
                     TalentSkill = first.TalentSkill,
                     TeamSkill = first.TeamSkill,
                     SemanUBNum = first.SemanUBNum,
+                    SemanSkillCounts = first.SemanSkillCounts,
                     Result = first.Result,
                     OnceResult = first.OnceResult,
                     OptimizationFitness = first.OptimizationFitness,

@@ -44,6 +44,11 @@ namespace PCRCaculator
             get { lock (Gate) return closing; }
         }
 
+        internal static OfflineServerSession TryGetCurrent()
+        {
+            lock (Gate) return !closing && current != null && current.IsUsable ? current : null;
+        }
+
         internal static OfflineServerSession Acquire()
         {
             var context = RemoteSimulator.GetServerContext();
@@ -171,6 +176,11 @@ namespace PCRCaculator
 
         internal async Task<string> Send(string json, CancellationToken taskToken, string endpoint = "/simulate")
         {
+            return await SendRequest(HttpMethod.Post, endpoint, json, taskToken).ConfigureAwait(false);
+        }
+
+        internal async Task<string> SendRequest(HttpMethod method, string endpoint, string json, CancellationToken taskToken)
+        {
             using (var linked = CancellationTokenSource.CreateLinkedTokenSource(taskToken, token))
             {
                 linked.Token.ThrowIfCancellationRequested();
@@ -179,18 +189,24 @@ namespace PCRCaculator
                 using (linked.Token.Register(() => cancelled.TrySetCanceled()))
                 {
                     var completed = await Task.WhenAny(ready, cancelled.Task).ConfigureAwait(false);
+                    if (ready.IsFaulted)
+                        await ready.ConfigureAwait(false);
                     await completed.ConfigureAwait(false);
                 }
                 linked.Token.ThrowIfCancellationRequested();
-                using (var content = new StringContent(json, Encoding.UTF8, "application/json"))
-                using (var response = await Client.PostAsync($"http://localhost:{port}{endpoint}", content, linked.Token).ConfigureAwait(false))
+                using (var message = new HttpRequestMessage(method, $"http://localhost:{port}{endpoint}"))
                 {
-                    var result = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    linked.Token.ThrowIfCancellationRequested();
-                    if (!response.IsSuccessStatusCode)
-                        throw new HttpRequestException("脱机模拟请求失败（HTTP " + (int)response.StatusCode + "）："
-                            + (result.Length > 2000 ? result.Substring(0, 2000) : result));
-                    return result;
+                    if (json != null)
+                        message.Content = new StringContent(json, Encoding.UTF8, "application/json");
+                    using (var response = await Client.SendAsync(message, linked.Token).ConfigureAwait(false))
+                    {
+                        var result = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        linked.Token.ThrowIfCancellationRequested();
+                        if (!response.IsSuccessStatusCode)
+                            throw new HttpRequestException("脱机模拟请求失败（HTTP " + (int)response.StatusCode + "）："
+                                + (result.Length > 2000 ? result.Substring(0, 2000) : result));
+                        return result;
+                    }
                 }
             }
         }

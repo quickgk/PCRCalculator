@@ -254,6 +254,11 @@ namespace Elements.Battle
         public string TalentSkill { get; set; }
         public string TeamSkill { get; set; }
         public List<int> SemanUBNum { get; set; }
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+#if ENABLE_THREADING
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+#endif
+        public List<int> SemanSkillCounts { get; set; }
         public eBattleResult Result { get; set; }
         public List<eBattleResult> ResultList { get; set; }
         public List<int> BattleFramesList { get; set; }

@@ -11,7 +11,7 @@ namespace PCRCaculator.Guild
     internal sealed class GuildSwitchRetention
     {
         private readonly GuildStrictSwitchSession session;
-        private readonly string scopeDirectory, legacyPath, alternativePath;
+        private readonly string scopeDirectory, alternativePath;
         private string path;
         private VerifiedGuildSwitch alternative;
         internal VerifiedGuildSwitch Baseline { get; private set; }
@@ -22,28 +22,11 @@ namespace PCRCaculator.Guild
             var directory = Path.Combine(Application.persistentDataPath, "SwitchAxes");
             var slot = $"Slot-{session.Slot}";
             scopeDirectory = Path.Combine(directory, $"{slot}-{session.RetentionKey}");
-            legacyPath = Path.Combine(directory, slot + ".xlsx");
             alternativePath = Path.Combine(directory, "Alternatives", $"{slot}-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.xlsx");
         }
 
         internal async Task Prepare(CancellationToken token)
         {
-            if (Directory.Exists(scopeDirectory))
-                path = Directory.EnumerateFiles(scopeDirectory, "*.xlsx").OrderByDescending(file => file, StringComparer.Ordinal).FirstOrDefault();
-            if (path == null && File.Exists(legacyPath)) path = legacyPath;
-            if (path != null)
-            {
-                try
-                {
-                    Baseline = await session.VerifyWorkbook(File.ReadAllBytes(path), token).ConfigureAwait(false);
-                    return;
-                }
-                catch (InvalidDataException)
-                {
-                    // An incompatible or unreproducible workbook cannot serve as a baseline.
-                }
-            }
-
             var reference = await session.Evaluate(null, token).ConfigureAwait(false);
             if (reference.Any(battle => battle?.Success != true || battle.OnceResult == null || !battle.OptimizationFitness.HasValue))
                 throw new InvalidDataException("原轴未返回完整战斗结果。");
