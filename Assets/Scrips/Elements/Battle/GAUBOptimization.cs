@@ -1144,6 +1144,7 @@ namespace Elements.Battle
                 double? latestDamage = status["LatestDamage"]?.Type == Newtonsoft.Json.Linq.JTokenType.Null
                     ? (double?)null : status.Value<double?>("LatestDamage");
                 string summary = status.Value<string>("Summary") ?? "";
+                bool hasSwitchEvent = false;
 
                 if (!lightweight)
                 {
@@ -1166,6 +1167,22 @@ namespace Elements.Battle
                 }
                 else if (switchSession != null && retention != null)
                 {
+                    long evalCount = status.Value<long>("EvaluatedCount");
+                    long cacheHits = status.Value<long>("CacheHits");
+                    if (retention.Baseline != null)
+                    {
+                        summary = $"已评估 {evalCount}（缓存 {cacheHits}），当前保留轴 {retention.Baseline.Description}";
+                        if (lightRecommendation != null && lightRecommendation != retention.Baseline)
+                            summary += $"  当前备选轴 {lightRecommendation.Description}";
+                    }
+                    else if (lightRecommendation != null)
+                    {
+                        summary = $"已评估 {evalCount}（缓存 {cacheHits}），当前备选轴 {lightRecommendation.Description}";
+                    }
+                    else
+                    {
+                        summary = $"已评估 {evalCount}（缓存 {cacheHits}），暂无可用开关轴";
+                    }
                     var pendingList = status["PendingSwitchCandidates"] as Newtonsoft.Json.Linq.JArray;
                     if (pendingList != null && pendingList.Count > 0)
                     {
@@ -1203,11 +1220,13 @@ namespace Elements.Battle
                                 {
                                     verified.SemanticLanes = entry.FromSemantic ? entry.SemLanes : null;
                                     lightRecommendation = verified;
+                                    hasSwitchEvent = true;
                                     summary += $"  {acceptStatus}：{verified.Description}";
                                 }
                             }
                             catch (Exception ex) when (!token.IsCancellationRequested)
                             {
+                                hasSwitchEvent = true;
                                 summary += "  开关轴未写回：" + ex.GetBaseException().Message;
                             }
                         }
@@ -1230,12 +1249,13 @@ namespace Elements.Battle
 
                 bool shouldLog = gen > lastLoggedGen;
                 if (shouldLog) lastLoggedGen = gen;
+                bool shouldAppendHistory = shouldLog || hasSwitchEvent;
                 UnityMainThreadDispatcher.Instance().Enqueue(() =>
                 {
                     if (this == null || token.IsCancellationRequested) return;
                     damageText.text = latestDamage?.ToString("N0") ?? "不符合无目押";
                     if (lightweight && lightRecommendation != null) bestDamageText.text = lightRecommendation.Description;
-                    if (shouldLog && !string.IsNullOrEmpty(summary))
+                    if (shouldAppendHistory && !string.IsNullOrEmpty(summary))
                     {
                         var time = System.DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
                         var newHistoryEntry = $"{time}/{gen}: {summary}";

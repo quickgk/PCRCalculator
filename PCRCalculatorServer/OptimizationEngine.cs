@@ -329,7 +329,9 @@ namespace PCRCalculatorServer
                         .ThenBy(c => c.TotalPresses)
                         .FirstOrDefault();
                     summary = top == null
-                        ? $"已评估 {evaluatedCount}（缓存 {cacheHits}），暂无可用开关轴"
+                        ? baselineDamageSum.HasValue && baselineOperationRows.HasValue
+                            ? $"已评估 {evaluatedCount}（缓存 {cacheHits}），暂无更优开关轴"
+                            : $"已评估 {evaluatedCount}（缓存 {cacheHits}），暂无可用开关轴"
                         : $"已评估 {evaluatedCount}（缓存 {cacheHits}），候选最优 {top.DamageSum / Math.Max(1, seeds.Length):N0}（{top.OperationRows}行/{top.TotalPresses}键）";
                 }
                 else
