@@ -2,19 +2,51 @@
 
 本工具供 axis-batch-1 及其升级版使用。OpenAI Codex 受 quickgk 委托修改，遵循仓库 LICENSE。普通运行仍使用 run.sh。短测不会导出用于正式使用的优化工作簿，不能用它接续生产批次。
 
-## 升级
+## 升级到第三轮
 
-下载本轮 Actions 的 [axis-batch-upgrade.zip](https://github.com/quickgk/PCRCalculator/actions/runs/50465510185/artifacts/17300433760)，并放在原批跑目录的上一级。以下示例假设已有目录叫 axis-batch-fast。请在旧批次结束后操作，确认有空间复制一份 app、src、db 和 xlsx。原目录中的 src/*.cs 必须来自自己的可信批跑包。需要 Python 3.9 以上、.NET 8 和原有依赖，不必另装 SDK。
+请登录 GitHub 下载 [axis-batch-upgrade.zip](https://github.com/quickgk/PCRCalculator/actions/runs/50468873617/artifacts/17302480835) 并放到服务器主目录。外层 ZIP 的 SHA-256 为 `726d682f232bcabd3bba4ee33095402137d7fc6ac13d2e78ad38b455e8e0f367`。需要 Python 3.9 以上、.NET 8 和原有依赖，不必另装 SDK。请在旧批次结束后操作，确认空间足够复制 app、src、db 和 xlsx。仅使用自己可信的批跑目录和私有入口 src/*.cs。文件名相同的旧版升级包不能代替本轮产物。
 
 ```bash
-mkdir axis-kit-round2 && cd axis-kit-round2
-unzip -n ../axis-batch-upgrade.zip
-tar -xzf axis-batch-kit.tar.gz
-python3 axis-batch-kit/upgrade.py ../axis-batch-fast ../axis-batch-v2
-cd ../axis-batch-v2
+cd ~ &&
+mkdir axis-kit-v3 && cd axis-kit-v3 &&
+unzip -n ../axis-batch-upgrade.zip &&
+tar -xzf axis-batch-kit.tar.gz &&
+python3 axis-batch-kit/upgrade.py ../axis-batch-v2 ../axis-batch-v3
 ```
 
 工具使用原来的私有入口在本机编译。保留原目录和旧批次，目标目录已经存在时会停止。不要用标准服务端包覆盖批跑程序。
+
+## 第三轮批跑优化
+
+本轮修改只在离线批跑版启用优化路径。原有搜索次数、五个战斗种子、提前筛选、独立复核和缓存容量不变。请保留第二轮安装目录及其 benchmarks，便于低成本对照。
+
+| 提交 | 改动及验证边界 |
+| --- | --- |
+| [初始化](https://github.com/quickgk/PCRCalculator/commit/1b9189c090b6d05a10c6f8b361887fb57edd6b49) | 有属性技能树或大师技能树配置时，复用本次请求刚展开的技能等级。玩家组持有独立副本，不在任务间缓存。对强化等级按键的排序名次取值，首级和满级只查最小、最大键 |
+| [战斗循环](https://github.com/quickgk/PCRCalculator/commit/9f8fcce7aeaf7dfd1e2935162b7f0b31262a900c) | 仅在开启逐帧诊断时读取逐帧线程分配量。任务的 setup、battle、response、alloc、gc_ms 计量仍保留。技能目标快照复用当前角色的私有列表，保留原顺序及重复项 |
+| [语义轴](https://github.com/quickgk/PCRCalculator/commit/e3632c6c743ee86e0888a318ba17a1b7a47e1f73) | 按每路长度创建队列，保留空路、阻塞位和基因位置。先观察锚点，再跳过与当前等待类型无关的技能就绪判断 |
+
+[Ubuntu 22.04 验证](https://github.com/quickgk/PCRCalculator/actions/runs/50468873617)通过。[本轮测试](https://github.com/quickgk/PCRCalculator/commit/063b33481b6d032e1227fa5adfa7559bd96f6848)以 a8848e6 为语义轴基线，在 768 个合成帧中比较 32256 个值，包括队列顺序、触发计数、延迟、锚点帧和 UB 次数。所有对照项一致，合成角色的技能就绪读取从 16102 次变为 4123 次。另检查了 960 组强化等级选择、敌我两侧目标快照、五种子回放与超时退出。[标准编译](https://github.com/quickgk/PCRCalculator/actions/runs/50468873632)为 0 错误、173 条警告，未发布 Release。
+
+这些用例使用构造的角色和临时入口，未使用实际数据库、工作簿或私有批跑入口。读取次数变化不能折算为实际吞吐变化。本次升级包内的 BENCHMARK.md 在打包时仍为第二轮说明，安装和对照请以本文为准。
+
+### 在同一台机器比较两个版本
+
+先关闭其他计算任务。新版本使用相同数据库、私有入口和工作簿。下例每个版本运行 64 条候选、每条 5 个种子，完成后立即退出。每条命令的秒数为含初始化的预算。基准和回放路径中只要有一个已存在，请更换批次名和对应的回放路径。
+
+```bash
+cd ~/axis-batch-v2 &&
+bash benchmark.sh --files D32 --threads 16 --fixed 64 --seconds 30 --name fixed_v2 &&
+cd ~/axis-batch-v3 &&
+bash benchmark.sh --files D32 --threads 16 --replay ../axis-batch-v2/benchmarks/fixed_v2 --seconds 30 --name replay_v3
+```
+
+先检查 benchmarks/replay_v3/summary.csv 中的 trace_equal。只有 True 才继续比较。固定回放对照语义战斗，不验证整轮搜索的最优结果。单次短测受启动和 JIT 影响，不能直接折算整批节省时间。已有相同参数的搜索基线时，可选用下面的命令复用旧结果，无需重跑旧版。
+
+```bash
+cd ~/axis-batch-v3 &&
+bash benchmark.sh --files D32 --threads 16 --seconds 30 --compare ../axis-batch-v2/benchmarks/probe01 --name probe02
+```
 
 ## 最省算力的方式
 
