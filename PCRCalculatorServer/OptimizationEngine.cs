@@ -68,6 +68,9 @@ namespace PCRCalculatorServer
         public long PrefixCacheHits { get; set; }
         public long PrefixComparisons { get; set; }
         public long ExactCacheEvictions { get; set; }
+        public long SeedCacheHits { get; set; }
+        public long SeedCacheJoins { get; set; }
+        public long SeedCacheEvictions { get; set; }
         public long ElapsedMilliseconds { get; set; }
         public long ProcessAllocatedBytesDelta { get; set; }
         public double ProcessGcPauseMillisecondsDelta { get; set; }
@@ -141,7 +144,8 @@ namespace PCRCalculatorServer
 
     internal sealed class ServerOptimizationJob
     {
-        private const int MaxCacheEntries = 8192;
+        private const int PrefixCapacity = 8192;
+        private const int MaxPrefixChecks = 64;
         private const int SurrogateMinSamples = 32;
         private const int SkillSlotCount = 15;
         private static readonly long IdleTimeoutTicks = TimeSpan.FromSeconds(60).Ticks;
@@ -181,8 +185,10 @@ namespace PCRCalculatorServer
 
         private readonly object stateLock = new();
         private readonly List<Individual> population = new();
-        private readonly Dictionary<string, CachedEval> exactCache = new();
-        private readonly Dictionary<string, List<CachedEval>> prefixBuckets = new();
+        private OptimizationFifo<string, CachedEval> exactCache;
+        private readonly SeedSimulationCache seedCache;
+        private readonly Dictionary<(int, int, int, int, int), LinkedList<CachedEval>> prefixBuckets = new();
+        private readonly Queue<(int, int, int, int, int)> prefixOrder = new();
         private readonly ConcurrentQueue<List<List<int>>> pendingSuffixQueue = new();
         private readonly ServerSurrogateModel surrogate = new();
         private readonly GuildSwitchTrajectorySearch trajectory;
@@ -230,7 +236,12 @@ namespace PCRCalculatorServer
             effectiveTarget = request.Target == SemanOptimizationTarget.ExpectedDamage
                 ? SemanOptimizationTarget.RealDamage : request.Target;
             seeds = request.Seeds != null && request.Seeds.Count > 0 ? request.Seeds.ToArray() : Array.Empty<int>();
-            useSequenceCache = seeds.Length > 0 || template.Settings?.UseFixedRandomSeed == true;
+            int exactCapacity = OptimizationFifo<string, CachedEval>.ReadCapacity("PCRCALC_EXACT_CACHE_ENTRIES", 32768, 262144);
+            int seedCapacity = OptimizationFifo<string, CachedEval>.ReadCapacity("PCRCALC_SEED_CACHE_ENTRIES", 2048, 32768);
+            useSequenceCache = exactCapacity > 0 && (seeds.Length > 0 || template.Settings?.UseFixedRandomSeed == true);
+            exactCache = new(exactCapacity);
+            if (seeds.Length > 0 && seedCapacity > 0)
+                seedCache = new(seedCapacity, config.StrictSwitches);
             fixedPrefix = Enumerable.Range(0, 5)
                 .Select(i => request.FixedPrefix != null && i < request.FixedPrefix.Count && request.FixedPrefix[i] != null
                     ? new List<int>(request.FixedPrefix[i]) : new List<int>())
@@ -384,6 +395,9 @@ namespace PCRCalculatorServer
                     PrefixCacheHits = cacheHits - exactCacheHits,
                     PrefixComparisons = prefixComparisons,
                     ExactCacheEvictions = exactCacheEvictions,
+                    SeedCacheHits = seedCache?.Hits ?? 0,
+                    SeedCacheJoins = seedCache?.Joined ?? 0,
+                    SeedCacheEvictions = seedCache?.Evictions ?? 0,
                     ElapsedMilliseconds = elapsed.ElapsedMilliseconds,
                     ProcessAllocatedBytesDelta = (finalAllocated ?? GC.GetTotalAllocatedBytes()) - allocatedAtStart,
                     ProcessGcPauseMillisecondsDelta = ((finalPaused ?? GC.GetTotalPauseDuration()) - pausedAtStart).TotalMilliseconds,
@@ -439,6 +453,11 @@ namespace PCRCalculatorServer
             {
                 lock (stateLock)
                 {
+                    // Completed jobs remain exportable, but no longer need simulation data.
+                    exactCache = new(0);
+                    prefixBuckets.Clear();
+                    prefixOrder.Clear();
+                    seedCache?.Release();
                     elapsed.Stop();
                     finalAllocated = GC.GetTotalAllocatedBytes();
                     finalPaused = GC.GetTotalPauseDuration();
@@ -480,7 +499,7 @@ namespace PCRCalculatorServer
                     await EvaluateSuffixAsync(suffix, token).ConfigureAwait(false);
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
             }
             catch (Exception ex)
@@ -572,7 +591,7 @@ namespace PCRCalculatorServer
         private async Task EvaluateSuffixAsync(List<List<int>> suffix, CancellationToken token)
         {
             var full = CombineFull(suffix);
-            var key = SequenceKey(full);
+            var key = useSequenceCache || seedCache != null ? SequenceKey(full) : null;
 
             CachedEval cached;
             lock (stateLock)
@@ -589,17 +608,15 @@ namespace PCRCalculatorServer
             BattleSimulationResponse[] fullRuns;
             if (!multiSeed)
             {
-                var req = BuildSemanRequest(full, seeds.Length == 1 ? (int?)seeds[0] : null);
-                fullRuns = await SimulateLimitedAsync(new[] { req }, token).ConfigureAwait(false);
+                var single = await SimulateSemanticAsync(key, full, seeds.Length == 1 ? seeds[0] : null, token).ConfigureAwait(false);
+                fullRuns = new[] { single };
                 token.ThrowIfCancellationRequested();
             }
             else
             {
                 // Stage 1: single-seed fast screening.
-                var req0 = BuildSemanRequest(full, seeds[0]);
-                var res0 = await SimulateLimitedAsync(new[] { req0 }, token).ConfigureAwait(false);
+                var run0 = await SimulateSemanticAsync(key, full, seeds[0], token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                var run0 = res0[0];
                 ValidateRunOrFail(run0);
                 var counts0 = run0.SemanUBNum.ToList();
                 var skills0 = ExtractSkillCounts(run0);
@@ -650,10 +667,8 @@ namespace PCRCalculatorServer
                 if (seeds.Length > 2)
                 {
                     // Stage 2: run second seed and intersect common switch windows across the first two seeds.
-                    var req1 = BuildSemanRequest(full, seeds[1]);
-                    var res1 = await SimulateLimitedAsync(new[] { req1 }, token).ConfigureAwait(false);
+                    var run1 = await SimulateSemanticAsync(key, full, seeds[1], token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
-                    var run1 = res1[0];
                     ValidateRunOrFail(run1);
                     var twoRuns = new[] { run0, run1 };
                     var counts2 = MaxUbCounts(twoRuns);
@@ -703,10 +718,10 @@ namespace PCRCalculatorServer
                     }
 
                     // Stage 3: run remaining seeds concurrently under simGate.
-                    var restReqs = new BattleSimulationRequest[seeds.Length - 2];
+                    var remaining = new Task<BattleSimulationResponse>[seeds.Length - 2];
                     for (int s = 2; s < seeds.Length; s++)
-                        restReqs[s - 2] = BuildSemanRequest(full, seeds[s]);
-                    var restRuns = await SimulateLimitedAsync(restReqs, token).ConfigureAwait(false);
+                        remaining[s - 2] = SimulateSemanticAsync(key, full, seeds[s], token);
+                    var restRuns = await Task.WhenAll(remaining).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     fullRuns = new BattleSimulationResponse[seeds.Length];
                     fullRuns[0] = run0;
@@ -715,10 +730,9 @@ namespace PCRCalculatorServer
                 }
                 else
                 {
-                    var req1 = BuildSemanRequest(full, seeds[1]);
-                    var res1 = await SimulateLimitedAsync(new[] { req1 }, token).ConfigureAwait(false);
+                    var run1 = await SimulateSemanticAsync(key, full, seeds[1], token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
-                    fullRuns = new[] { run0, res1[0] };
+                    fullRuns = new[] { run0, run1 };
                 }
             }
 
@@ -853,30 +867,39 @@ namespace PCRCalculatorServer
             return runs;
         }
 
-        private async Task<BattleSimulationResponse[]> SimulateLimitedAsync(BattleSimulationRequest[] reqs, CancellationToken token)
+        private async Task<BattleSimulationResponse> SimulateSemanticAsync(string key,
+            List<List<int>> full, int? seed, CancellationToken token)
         {
-            var results = new BattleSimulationResponse[reqs.Length];
-            var tasks = new Task[reqs.Length];
-            for (int i = 0; i < reqs.Length; i++)
+            // Build the deep copy only for the owner of a missing sample.
+            Task<BattleSimulationResponse> Simulate() =>
+                SimulateOneAsync(BuildSemanRequest(full, seed), token);
+
+            return await (seedCache != null && seed.HasValue
+                ? seedCache.GetAsync(key, seed.Value, Simulate, token)
+                : Simulate()).ConfigureAwait(false);
+        }
+
+        private async Task<BattleSimulationResponse> SimulateOneAsync(BattleSimulationRequest request, CancellationToken token)
+        {
+            await simGate.WaitAsync(token).ConfigureAwait(false);
+            try
             {
-                int idx = i;
-                var req = reqs[idx];
-                tasks[idx] = Task.Run(async () =>
-                {
-                    await simGate.WaitAsync(token).ConfigureAwait(false);
-                    try
-                    {
-                        Interlocked.Increment(ref totalSimulations);
-                        results[idx] = await ApiController.SimulateSingleAsync(req, token).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        simGate.Release();
-                    }
-                }, token);
+                token.ThrowIfCancellationRequested();
+                Interlocked.Increment(ref totalSimulations);
+                return await ApiController.SimulateSingleAsync(request, token).ConfigureAwait(false);
             }
-            await Task.WhenAll(tasks).ConfigureAwait(false);
-            return results;
+            finally
+            {
+                simGate.Release();
+            }
+        }
+
+        private Task<BattleSimulationResponse[]> SimulateLimitedAsync(BattleSimulationRequest[] reqs, CancellationToken token)
+        {
+            var tasks = new Task<BattleSimulationResponse>[reqs.Length];
+            for (int i = 0; i < reqs.Length; i++)
+                tasks[i] = SimulateOneAsync(reqs[i], token);
+            return Task.WhenAll(tasks);
         }
 
         private void RecordEvaluationLocked(List<List<int>> suffix, List<List<int>> full, double? fitness,
@@ -1289,7 +1312,7 @@ namespace PCRCalculatorServer
                 result = null;
                 return false;
             }
-            if (exactCache.TryGetValue(key, out result))
+            if (exactCache.TryGet(key, out result))
             {
                 exactCacheHits++;
                 return true;
@@ -1297,12 +1320,14 @@ namespace PCRCalculatorServer
             var bucketKey = BucketKey(seq);
             if (prefixBuckets.TryGetValue(bucketKey, out var bucket))
             {
-                for (int i = 0; i < bucket.Count; i++)
+                // A crowded bucket can only turn a hit into a miss. Never relax prefix equality.
+                int budget = MaxPrefixChecks;
+                for (var node = bucket.Last; node != null && budget-- > 0; node = node.Previous)
                 {
                     prefixComparisons++;
-                    if (MatchesPrefix(seq, bucket[i].EffectivePrefix))
+                    if (MatchesPrefix(seq, node.Value.EffectivePrefix))
                     {
-                        result = bucket[i];
+                        result = node.Value;
                         return true;
                     }
                 }
@@ -1313,21 +1338,21 @@ namespace PCRCalculatorServer
 
         private void AddToCacheLocked(string key, CachedEval entry)
         {
-            if (!useSequenceCache) return;
-            if (exactCache.Count >= MaxCacheEntries)
+            if (!useSequenceCache || !exactCache.TryAdd(key, entry)) return;
+            exactCacheEvictions = exactCache.Evictions;
+            // Each FIFO element corresponds to the oldest surviving node of its bucket.
+            if (prefixOrder.Count >= PrefixCapacity)
             {
-                exactCacheEvictions += exactCache.Count;
-                exactCache.Clear();
-                prefixBuckets.Clear();
+                var oldest = prefixOrder.Dequeue();
+                var previous = prefixBuckets[oldest];
+                previous.RemoveFirst();
+                if (previous.Count == 0) prefixBuckets.Remove(oldest);
             }
-            exactCache[key] = entry;
             var bk = BucketKey(entry.EffectivePrefix);
             if (!prefixBuckets.TryGetValue(bk, out var bucket))
-            {
-                bucket = new List<CachedEval>();
-                prefixBuckets[bk] = bucket;
-            }
-            bucket.Add(entry);
+                prefixBuckets.Add(bk, bucket = new());
+            bucket.AddLast(entry);
+            prefixOrder.Enqueue(bk);
         }
 
         // Effective causal prefix length is counts[i] + 1 (includes the blocking gene at index counts[i]);
@@ -1378,15 +1403,15 @@ namespace PCRCalculatorServer
             return sb.ToString();
         }
 
-        private static string BucketKey(List<List<int>> seq)
+        private static (int, int, int, int, int) BucketKey(List<List<int>> seq)
         {
-            return $"{(seq[0].Count > 0 ? seq[0][0] : 0)}|{(seq[1].Count > 0 ? seq[1][0] : 0)}|{(seq[2].Count > 0 ? seq[2][0] : 0)}|{(seq[3].Count > 0 ? seq[3][0] : 0)}|{(seq[4].Count > 0 ? seq[4][0] : 0)}";
+            return (seq[0].Count > 0 ? seq[0][0] : 0, seq[1].Count > 0 ? seq[1][0] : 0,
+                seq[2].Count > 0 ? seq[2][0] : 0, seq[3].Count > 0 ? seq[3][0] : 0,
+                seq[4].Count > 0 ? seq[4][0] : 0);
         }
 
-        private static string BucketKey(int[][] prefix)
-        {
-            return $"{(prefix[0].Length > 0 ? prefix[0][0] : 0)}|{(prefix[1].Length > 0 ? prefix[1][0] : 0)}|{(prefix[2].Length > 0 ? prefix[2][0] : 0)}|{(prefix[3].Length > 0 ? prefix[3][0] : 0)}|{(prefix[4].Length > 0 ? prefix[4][0] : 0)}";
-        }
+        private static (int, int, int, int, int) BucketKey(int[][] prefix) =>
+            (prefix[0][0], prefix[1][0], prefix[2][0], prefix[3][0], prefix[4][0]);
 
         private static string BuildFingerprint(List<List<int>> seq, List<int> counts)
         {
