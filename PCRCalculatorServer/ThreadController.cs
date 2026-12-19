@@ -137,7 +137,13 @@ public class ThreadController : IDisposable
             BattleManager.Instance.battleFinished = false;
             BattleManager.Instance.battleFinishedProcessed = false;
 
-            MyGameCtrl.Instance.StartByServer(request);
+#if AXIS_BATCH
+            using (PCRCalculatorServer.AxisMetrics.Setup.Measure())
+#endif
+                MyGameCtrl.Instance.StartByServer(request);
+#if AXIS_BATCH
+            using var battleTiming = PCRCalculatorServer.AxisMetrics.Battle.Measure();
+#endif
 
             // MyGameCtrl.Instance.tempData.skipping = request.IsSkipping;
 

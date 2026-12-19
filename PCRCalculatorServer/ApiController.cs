@@ -108,6 +108,9 @@ namespace PCRCalculatorServer
 
         private static BattleSimulationResponse CaptureCurrentThreadResponse(BattleSimulationRequest request, bool allowStrictSwitchRun)
         {
+#if AXIS_BATCH
+            using var resultTiming = AxisMetrics.Response.Measure();
+#endif
             var battleResult = BattleManager.Instance.battleResult;
             var totalDamage = GuildCalculator.Instance.GetTotalDamage();
             var battleFrames = BattleHeaderController.CurrentFrameCount;

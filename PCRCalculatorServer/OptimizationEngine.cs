@@ -143,7 +143,7 @@ namespace PCRCalculatorServer
         }
     }
 
-    internal sealed class ServerOptimizationJob
+    internal sealed partial class ServerOptimizationJob
     {
         private const int PrefixCapacity = 8192;
         private const int MaxPrefixChecks = 64;
@@ -243,6 +243,10 @@ namespace PCRCalculatorServer
             Func<BattleSimulationRequest, CancellationToken, Task<BattleSimulationResponse>> simulate = null)
         {
             simulateSingle = simulate ?? ApiController.SimulateSingleAsync;
+#if AXIS_BATCH
+            if (benchmark != null)
+                rng = new Random(benchmark.SearchSeed);
+#endif
             config = request;
             template = request.Template;
             effectiveTarget = request.Target == SemanOptimizationTarget.ExpectedDamage
@@ -432,6 +436,13 @@ namespace PCRCalculatorServer
                 int concurrency = Math.Max(1, maxConcurrency);
                 var token = cts.Token;
 
+#if AXIS_BATCH
+                if (benchmark?.Mode == "fixed" || benchmark?.Mode == "replay")
+                {
+                    await RunFixedAsync(token).ConfigureAwait(false);
+                    return;
+                }
+#endif
                 pendingSuffixQueue.Enqueue(Enumerable.Range(0, 5).Select(_ => new List<int> { 0 }).ToList());
                 if (config.InitialSuffix != null && config.InitialSuffix.Count == 5)
                     pendingSuffixQueue.Enqueue(config.InitialSuffix.Select(l => l != null ? new List<int>(l) : new List<int>()).ToList());
@@ -478,6 +489,9 @@ namespace PCRCalculatorServer
                     elapsed.Stop();
                     finalAllocated = GC.GetTotalAllocatedBytes();
                     finalPaused = GC.GetTotalPauseDuration();
+#if AXIS_BATCH
+                    FinishMetricsLocked();
+#endif
                     running = false;
                 }
             }
@@ -495,6 +509,9 @@ namespace PCRCalculatorServer
                         break;
                     }
 
+#if AXIS_BATCH
+                    if (Interlocked.Read(ref claims) >= EvaluationLimit || BudgetReached()) return;
+#endif
                     if (trajectory != null && workerId == 0 && evaluatedCount > genStep)
                     {
                         StrictSwitchInput probe = null;
@@ -510,6 +527,9 @@ namespace PCRCalculatorServer
                         }
                     }
 
+#if AXIS_BATCH
+                    if (Interlocked.Increment(ref claims) > EvaluationLimit) return;
+#endif
                     if (!pendingSuffixQueue.TryDequeue(out var suffix))
                         suffix = ProposeNextSuffix();
 
@@ -1016,6 +1036,10 @@ namespace PCRCalculatorServer
                 lastCatastropheGen = generation;
                 PerformCatastropheLocked();
             }
+#if AXIS_BATCH
+            if (AxisMetrics.Enabled && evaluatedCount % ((long)genStep * interval) == 0)
+                WriteSampleLocked("interval");
+#endif
         }
 
         private void PerformCatastropheLocked()
@@ -1126,6 +1150,11 @@ namespace PCRCalculatorServer
                 FromSemantic = fromSemantic,
             };
             paretoFront[m.OperationRows] = dto;
+#if AXIS_BATCH
+            if (verified == null || dto.DamageSum > verified.DamageSum ||
+                (dto.DamageSum == verified.DamageSum && dto.OperationRows < verified.OperationRows))
+                verified = dto;
+#endif
 
             // Remove dominated higher-row entries.
             var dominated = paretoFront.Values
