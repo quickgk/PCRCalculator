@@ -67,6 +67,7 @@ namespace PCRCalculatorServer
         public long ExactCacheHits { get; set; }
         public long PrefixCacheHits { get; set; }
         public long PrefixComparisons { get; set; }
+        public long PrefixFastRejects { get; set; }
         public long ExactCacheEvictions { get; set; }
         public long SeedCacheHits { get; set; }
         public long SeedCacheJoins { get; set; }
@@ -168,6 +169,8 @@ namespace PCRCalculatorServer
             internal List<int> UbCounts;
             internal List<int> SkillCounts;
             internal int[][] EffectivePrefix;
+            internal ulong SecondMask;
+            internal ulong SecondValues;
         }
 
         internal readonly string JobId = Guid.NewGuid().ToString("N");
@@ -185,6 +188,7 @@ namespace PCRCalculatorServer
 
         private readonly object stateLock = new();
         private readonly List<Individual> population = new();
+        private readonly Dictionary<string, int> populationSlots = new(StringComparer.Ordinal);
         private readonly List<Individual> feasibleParents = new();
         private readonly List<double> stageScores = new();
         private bool populationViewDirty = true;
@@ -215,6 +219,7 @@ namespace PCRCalculatorServer
         private long cacheHits;
         private long exactCacheHits;
         private long prefixComparisons;
+        private long prefixFastRejects;
         private long exactCacheEvictions;
         private readonly System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
         private readonly long allocatedAtStart = GC.GetTotalAllocatedBytes();
@@ -401,6 +406,7 @@ namespace PCRCalculatorServer
                     ExactCacheHits = exactCacheHits,
                     PrefixCacheHits = cacheHits - exactCacheHits,
                     PrefixComparisons = prefixComparisons,
+                    PrefixFastRejects = prefixFastRejects,
                     ExactCacheEvictions = exactCacheEvictions,
                     SeedCacheHits = seedCache?.Hits ?? 0,
                     SeedCacheJoins = seedCache?.Joined ?? 0,
@@ -464,6 +470,10 @@ namespace PCRCalculatorServer
                     exactCache = new(0);
                     prefixBuckets.Clear();
                     prefixOrder.Clear();
+                    populationSlots.Clear();
+                    feasibleParents.Clear();
+                    stageScores.Clear();
+                    populationViewDirty = true;
                     seedCache?.Release();
                     elapsed.Stop();
                     finalAllocated = GC.GetTotalAllocatedBytes();
@@ -956,8 +966,7 @@ namespace PCRCalculatorServer
                 FamilyKey = BuildFamilyKey(counts, skillCounts),
             };
 
-            int dupIndex = population.FindIndex(p => p.Fingerprint == ind.Fingerprint);
-            if (dupIndex >= 0)
+            if (populationSlots.TryGetValue(ind.Fingerprint, out int dupIndex))
             {
                 if (ind.SortScore > population[dupIndex].SortScore)
                 {
@@ -967,6 +976,7 @@ namespace PCRCalculatorServer
             }
             else if (population.Count < popCap)
             {
+                populationSlots.Add(ind.Fingerprint, population.Count);
                 population.Add(ind);
                 populationViewDirty = true;
             }
@@ -984,6 +994,8 @@ namespace PCRCalculatorServer
                 }
                 if (ind.SortScore >= worstScore)
                 {
+                    populationSlots.Remove(population[worstIdx].Fingerprint);
+                    populationSlots.Add(ind.Fingerprint, worstIdx);
                     population[worstIdx] = ind;
                     populationViewDirty = true;
                 }
@@ -1048,6 +1060,9 @@ namespace PCRCalculatorServer
 
             population.Clear();
             population.AddRange(kept);
+            populationSlots.Clear();
+            for (int i = 0; i < population.Count; i++)
+                populationSlots.Add(population[i].Fingerprint, i);
             populationViewDirty = true;
 
             // Inject fresh strict-switch-friendly candidates strictly within user AllowedValues.
@@ -1367,11 +1382,23 @@ namespace PCRCalculatorServer
             if (prefixBuckets.TryGetValue(bucketKey, out var bucket))
             {
                 // A crowded bucket can only turn a hit into a miss. Never relax prefix equality.
+                // A lane without a second effective gene imposes no constraint.
+                // Collisions only cost a full comparison. Keep the old 64-node budget and order.
+                ulong second = 0;
+                for (int lane = 0; lane < 5; lane++)
+                    if (seq[lane].Count > 1)
+                        second |= SecondBits(seq[lane][1], lane);
                 int budget = MaxPrefixChecks;
                 for (var node = bucket.Last; node != null && budget-- > 0; node = node.Previous)
                 {
                     prefixComparisons++;
-                    if (MatchesPrefix(seq, node.Value.EffectivePrefix))
+                    var candidate = node.Value;
+                    if ((second & candidate.SecondMask) != candidate.SecondValues)
+                    {
+                        prefixFastRejects++;
+                        continue;
+                    }
+                    if (MatchesPrefix(seq, candidate.EffectivePrefix))
                     {
                         result = node.Value;
                         return true;
@@ -1397,6 +1424,13 @@ namespace PCRCalculatorServer
             var bk = BucketKey(entry.EffectivePrefix);
             if (!prefixBuckets.TryGetValue(bk, out var bucket))
                 prefixBuckets.Add(bk, bucket = new());
+            for (int lane = 0; lane < 5; lane++)
+            {
+                var row = entry.EffectivePrefix[lane];
+                if (row.Length < 2) continue;
+                entry.SecondMask |= SecondBits(-1, lane);
+                entry.SecondValues |= SecondBits(row[1], lane);
+            }
             bucket.AddLast(entry);
             prefixOrder.Enqueue(bk);
         }
@@ -1417,6 +1451,9 @@ namespace PCRCalculatorServer
             }
             return prefix;
         }
+
+        // Five 12-bit rejection filters fit into one word. They are not equality keys.
+        private static ulong SecondBits(int gene, int lane) => (ulong)(gene & 0xfff) << (12 * lane);
 
         private static bool MatchesPrefix(List<List<int>> seq, int[][] prefix)
         {

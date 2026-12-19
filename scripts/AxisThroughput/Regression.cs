@@ -152,6 +152,48 @@ internal static class Regression
         Console.WriteLine("PASS five ordered samples + five independent replays, exact/prefix, job and RNG isolation, screening");
     }
 
+    private static async Task PrefixChecks()
+    {
+        var cfg = Request();
+        cfg.StrictSwitches = cfg.LightweightSwitches = false;
+        cfg.Seeds = new() { 17 };
+        cfg.PopulationMin = cfg.PopulationMax = 16;
+        var job = new ServerOptimizationJob(cfg, (req, _) =>
+        {
+            var sample = Sample(17);
+            sample.SemanUBNum[1] = 0; // The second gene in this lane must be ignored.
+            return Task.FromResult(sample);
+        });
+        Task Eval(List<List<int>> x) => job.EvaluateSuffixAsync(x, default);
+        await Eval(Axis(0, -1));
+        var wildcard = Axis(0, -1, 123);
+        wildcard[1][1] = 1234;
+        await Eval(wildcard);
+        await Eval(Axis(0, 4095)); // same low 12 bits as -1, different blocking gene
+        await Eval(Axis(0, 13));
+        var empty = Axis(1);
+        foreach (var row in empty) row.RemoveRange(1, 2);
+        await Eval(empty);
+        await Eval(Axis(1, 0, 99)); // exhausted lanes read as zero
+        var state = job.Snapshot(false);
+        Check(state.PrefixCacheHits == 2 && state.TotalSimulations == 4 &&
+            state.PrefixFastRejects == 2, "prefix mask, collision or zero padding");
+
+        // Keep the original scan limit even when almost every node is rejected cheaply.
+        for (int i = 0; i < 65; i++) await Eval(Axis(7, i));
+        long before = job.Snapshot(false).TotalSimulations;
+        await Eval(Axis(7, 0, 9));
+        Check(job.Snapshot(false).TotalSimulations == before + 1, "64-node prefix lookup bound");
+        for (int i = 0; i < 260; i++) await Eval(Axis(9, i));
+        var survivors = job.ExportPopulation();
+        Check(survivors.Count == 16, "survivor count after replacements and catastrophe");
+        foreach (var entry in survivors) await Eval(entry.Full);
+        var keys = job.ExportPopulation().Select(x => string.Join(",", x.Full.SelectMany(r => r))).ToList();
+        Check(keys.Distinct().Count() == 16, "stale fingerprint index");
+        var after = job.Snapshot(false);
+        Console.WriteLine($"PASS bounded prefix checks, wildcard, collision, replacement, catastrophe. Scanned={after.PrefixComparisons} rejected={after.PrefixFastRejects}");
+    }
+
     private static async Task WorkerChecks()
     {
         var request = Request();
@@ -246,6 +288,7 @@ internal static class Regression
         Environment.SetEnvironmentVariable("PCRCALC_SEED_CACHE_ENTRIES", "2048");
         await CacheChecks();
         await EngineChecks();
+        await PrefixChecks();
         await WorkerChecks();
         ModelChecks();
     }
