@@ -64,6 +64,13 @@ namespace PCRCalculatorServer
         public long EvaluatedCount { get; set; }
         public long TotalSimulations { get; set; }
         public long CacheHits { get; set; }
+        public long ExactCacheHits { get; set; }
+        public long PrefixCacheHits { get; set; }
+        public long PrefixComparisons { get; set; }
+        public long ExactCacheEvictions { get; set; }
+        public long ElapsedMilliseconds { get; set; }
+        public long ProcessAllocatedBytesDelta { get; set; }
+        public double ProcessGcPauseMillisecondsDelta { get; set; }
         public int FeasibleCount { get; set; }
         public int SurvivingFamilyCount { get; set; }
         public double? LatestDamage { get; set; }
@@ -197,6 +204,14 @@ namespace PCRCalculatorServer
         private long evaluatedCount;
         private long totalSimulations;
         private long cacheHits;
+        private long exactCacheHits;
+        private long prefixComparisons;
+        private long exactCacheEvictions;
+        private readonly System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
+        private readonly long allocatedAtStart = GC.GetTotalAllocatedBytes();
+        private readonly TimeSpan pausedAtStart = GC.GetTotalPauseDuration();
+        private long? finalAllocated;
+        private TimeSpan? finalPaused;
         private int generation;
         private int lastCatastropheGen;
         private double bestScore = double.NegativeInfinity;
@@ -365,6 +380,13 @@ namespace PCRCalculatorServer
                     EvaluatedCount = evaluatedCount,
                     TotalSimulations = Interlocked.Read(ref totalSimulations),
                     CacheHits = cacheHits,
+                    ExactCacheHits = exactCacheHits,
+                    PrefixCacheHits = cacheHits - exactCacheHits,
+                    PrefixComparisons = prefixComparisons,
+                    ExactCacheEvictions = exactCacheEvictions,
+                    ElapsedMilliseconds = elapsed.ElapsedMilliseconds,
+                    ProcessAllocatedBytesDelta = (finalAllocated ?? GC.GetTotalAllocatedBytes()) - allocatedAtStart,
+                    ProcessGcPauseMillisecondsDelta = ((finalPaused ?? GC.GetTotalPauseDuration()) - pausedAtStart).TotalMilliseconds,
                     FeasibleCount = feasible,
                     SurvivingFamilyCount = familyCount,
                     LatestDamage = latestDamage,
@@ -415,7 +437,13 @@ namespace PCRCalculatorServer
             }
             finally
             {
-                running = false;
+                lock (stateLock)
+                {
+                    elapsed.Stop();
+                    finalAllocated = GC.GetTotalAllocatedBytes();
+                    finalPaused = GC.GetTotalPauseDuration();
+                    running = false;
+                }
             }
         }
 
@@ -1262,12 +1290,16 @@ namespace PCRCalculatorServer
                 return false;
             }
             if (exactCache.TryGetValue(key, out result))
+            {
+                exactCacheHits++;
                 return true;
+            }
             var bucketKey = BucketKey(seq);
             if (prefixBuckets.TryGetValue(bucketKey, out var bucket))
             {
                 for (int i = 0; i < bucket.Count; i++)
                 {
+                    prefixComparisons++;
                     if (MatchesPrefix(seq, bucket[i].EffectivePrefix))
                     {
                         result = bucket[i];
@@ -1284,6 +1316,7 @@ namespace PCRCalculatorServer
             if (!useSequenceCache) return;
             if (exactCache.Count >= MaxCacheEntries)
             {
+                exactCacheEvictions += exactCache.Count;
                 exactCache.Clear();
                 prefixBuckets.Clear();
             }
