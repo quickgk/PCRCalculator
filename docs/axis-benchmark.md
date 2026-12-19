@@ -4,7 +4,7 @@
 
 ## 升级
 
-下载本轮 Actions 的 axis-batch-upgrade.zip，并放在原批跑目录的上一级。以下示例假设已有目录叫 axis-batch-fast。请在旧批次结束后操作，确认有空间复制一份 app、src、db 和 xlsx。原目录中的 src/*.cs 必须来自自己的可信批跑包。需要 Python 3.9 以上、.NET 8 和原有依赖，不必另装 SDK。
+下载本轮 Actions 的 [axis-batch-upgrade.zip](https://github.com/quickgk/PCRCalculator/actions/runs/50465510185/artifacts/17300433760)，并放在原批跑目录的上一级。以下示例假设已有目录叫 axis-batch-fast。请在旧批次结束后操作，确认有空间复制一份 app、src、db 和 xlsx。原目录中的 src/*.cs 必须来自自己的可信批跑包。需要 Python 3.9 以上、.NET 8 和原有依赖，不必另装 SDK。
 
 ```bash
 mkdir axis-kit-round2 && cd axis-kit-round2
@@ -69,3 +69,20 @@ bash benchmark.sh --files D32 --replay benchmarks/samples --seconds 30 --name re
 | *_delta_pct | 相对基线的百分比变化，基线为零时留空。吞吐越高越好，分配越低越好 |
 
 暂停或终止程序可能来不及写最后一行。计时包含首次加载后的 JIT 影响，短测数据只适合筛选方向。请同时核对最终蓝字伤害、操作行数和按键数。
+
+## 第二轮验证记录
+
+- [第一阶段](https://github.com/quickgk/PCRCalculator/commit/38c029043d5ea1e961a0db9d82193b3be3af5522)用字典记录当前种群的指纹位置，替换及灾变后同步更新索引。缓存继续按原有顺序扫描至多 64 项，用每路第二个有效值的低 12 位快速排除不可能匹配的项。无第二位时不设约束，过滤通过仍要逐项校验。
+- [第二阶段](https://github.com/quickgk/PCRCalculator/commit/0ea8c62b6ab985e30fefe99dd4984e7858b11dae)增加分段统计和固定候选回放。批跑专用代码仅在离线工具构建 AXIS_BATCH 版本时启用。HTTP 服务端不采集这些数据。
+- [第三阶段](https://github.com/quickgk/PCRCalculator/commit/b3c7e6c323da1ac7e372a2c3f45a9c53c7b07d0b)增加选表、硬时限、报告和配套自动化测试。[Ubuntu 22.04 验证](https://github.com/quickgk/PCRCalculator/actions/runs/50465510185)与 [Release 编译](https://github.com/quickgk/PCRCalculator/actions/runs/50465510071)均通过。编译 0 错误、173 条警告，没有发布 Release。
+
+| 测试 | 本轮结果 |
+| --- | --- |
+| 前缀匹配 | 人工构造同首值密集桶，16709 次访问中预筛排除了 16706 次。低位碰撞、缺位补零、通配位、64 项边界和种群重建均通过。这是功能用例，不能外推到真实命中率 |
+| 原预测回归 | 256 组结果与原模型逐项一致，缓存并发、失败和取消重试通过 |
+| 批跑隔离 | 临时入口从三份指定文件逐一读取，未选文件留在原目录。重复目录、无效路径和被修改的候选清单均被拒绝 |
+| 统计与时限 | 验证每代采样时 50、100 次评估及收尾记录。5 秒预算下分别检查正常收尾和模拟卡住后的进程回收 |
+| 固定回放 | 对 16 份候选分别运行 5 个合成种子，重放 80 场记录一致 |
+| 产物 | 升级包外层 ZIP 的 SHA-256 为 `8015fbed1c670e42efd24739cc2e0e552c7472cf1e08ca75e0318cca847d2c31`。下载受 GitHub 的登录、清理和保留策略影响 |
+
+CI 采用替代入口、合成响应和占位表来验证程序行为。没有调用用户的 Ubuntu 服务器，也没有读取真实数据库和输入来测量加速比。需要真实观测时先使用正式运行的 CSV，或仅对单表短测。验证命令和产物构建入口见同一提交的 .github/workflows/axis-throughput.yml。
