@@ -878,7 +878,14 @@ namespace Elements.Battle
             }
 
             var framePhaseStartTicks = StartUpdateFrameDiagnosticsPhase(collectFrameDiagnostics);
-            _allocSnapshot = GC.GetAllocatedBytesForCurrentThread();
+#if AXIS_BATCH
+            // Batch phase totals are measured around each simulation, independently of frame diagnostics.
+            var collectFrameAllocations = collectFrameDiagnostics;
+#else
+            const bool collectFrameAllocations = true;
+#endif
+            if (collectFrameAllocations)
+                _allocSnapshot = GC.GetAllocatedBytesForCurrentThread();
 #endif
 
             bool _canUpdateTime = !isPauseTimeLimit && BlackOutUnitList.Count == 0;
@@ -925,7 +932,8 @@ namespace Elements.Battle
                     GameState = eBattleGameState.WAIT_WAVE_END;
                     finishBattle(eBattleResult.TIME_OVER);
 #if ENABLE_THREADING
-                    AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
+                    if (collectFrameAllocations)
+                        AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
                     RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameTimeTicks);
 #endif
                     return;
@@ -1016,7 +1024,8 @@ namespace Elements.Battle
                     //BattleHeaderController.Instance.gameObject.SetActive(false);
                     //this.UnitUiCtrl.HideSettingButtons();
 #if ENABLE_THREADING
-                    AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
+                    if (collectFrameAllocations)
+                        AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
                     RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameTimeTicks);
 #endif
                     return;
@@ -1027,7 +1036,8 @@ namespace Elements.Battle
             if (BattleLeftTime <= 0.0 && battleResult != eBattleResult.WIN)
             {
 #if ENABLE_THREADING
-                AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
+                if (collectFrameAllocations)
+                    AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
                 RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameTimeTicks);
 #endif
                 return;
@@ -1036,8 +1046,8 @@ namespace Elements.Battle
             RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameTimeTicks);
 #endif
 #if ENABLE_THREADING
-            var allocCurrent = GC.GetAllocatedBytesForCurrentThread();
-            _allocSnapshot = allocCurrent;
+            if (collectFrameAllocations)
+                _allocSnapshot = GC.GetAllocatedBytesForCurrentThread();
 #endif
             //this.UnitUiCtrl._Update(_canUpdateTime);
             switch (GameState)
@@ -1060,16 +1070,19 @@ namespace Elements.Battle
             }
 #if ENABLE_THREADING
             RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameUnitEffectTicks);
-            allocCurrent = GC.GetAllocatedBytesForCurrentThread();
-            AllocUnitUpdate += allocCurrent - _allocSnapshot;
-            _allocSnapshot = allocCurrent;
+            if (collectFrameAllocations)
+            {
+                var allocCurrent = GC.GetAllocatedBytesForCurrentThread();
+                AllocUnitUpdate += allocCurrent - _allocSnapshot;
+                _allocSnapshot = allocCurrent;
+            }
 #endif
             //if (this.JJCJONPDGIM != 0 && this.UnitUiCtrl.UnitCtrls != null && (this.EnemyList != null && !this.callStartCutIn()))
 #if ENABLE_THREADING
             bool shouldUpdateCoroutine = FrameCount != 0 && (EnemyList != null && !callStartCutIn() && !IsPausingEffectSkippedInThisFrame);
             RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameCutInCheckTicks);
-            allocCurrent = GC.GetAllocatedBytesForCurrentThread();
-            _allocSnapshot = allocCurrent;
+            if (collectFrameAllocations)
+                _allocSnapshot = GC.GetAllocatedBytesForCurrentThread();
             if (shouldUpdateCoroutine)
 #else
             if (FrameCount != 0 && (EnemyList != null && !callStartCutIn() && !IsPausingEffectSkippedInThisFrame))
@@ -1077,8 +1090,8 @@ namespace Elements.Battle
             {
                 CoroutineManager._Update();
 #if ENABLE_THREADING
-                allocCurrent = GC.GetAllocatedBytesForCurrentThread();
-                AllocCoroutineMgr += allocCurrent - _allocSnapshot;
+                if (collectFrameAllocations)
+                    AllocCoroutineMgr += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
 #endif
             }
 #if ENABLE_THREADING
@@ -1091,8 +1104,8 @@ namespace Elements.Battle
                 //     spineCtrl.RealLateUpdate();
             // }
 #if ENABLE_THREADING
-            allocCurrent = GC.GetAllocatedBytesForCurrentThread();
-            _allocSnapshot = allocCurrent;
+            if (collectFrameAllocations)
+                _allocSnapshot = GC.GetAllocatedBytesForCurrentThread();
 #endif
             unitSpineControllerList.ForEach(spineCtrl => spineCtrl.RealUpdate(true));
 #if UNITY_5_3_OR_NEWER
@@ -1152,9 +1165,12 @@ namespace Elements.Battle
 #endif
 #if ENABLE_THREADING
             RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameSkillReadyTicks);
-            allocCurrent = GC.GetAllocatedBytesForCurrentThread();
-            AllocSpineEffect += allocCurrent - _allocSnapshot;
-            _allocSnapshot = allocCurrent;
+            if (collectFrameAllocations)
+            {
+                var allocCurrent = GC.GetAllocatedBytesForCurrentThread();
+                AllocSpineEffect += allocCurrent - _allocSnapshot;
+                _allocSnapshot = allocCurrent;
+            }
 #endif
 
             MyGameCtrl.Instance.BattleStats.CaptureActionProgressSnapshot(
@@ -1173,7 +1189,8 @@ namespace Elements.Battle
                 stepping = false;
             }
 #if ENABLE_THREADING
-            AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
+            if (collectFrameAllocations)
+                AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
             RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameTailTicks);
 #endif
         }

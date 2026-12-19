@@ -4158,7 +4158,14 @@ this.updateCurColor();
 
             if (distance == lastSearchDistance && !battleManager.PositionChanged(skillTargetCacheKey))
             {
+#if AXIS_BATCH
+                // Preserve a private snapshot: the source list is rebuilt when targets change.
+                skillTargetList ??= new List<UnitCtrl>();
+                skillTargetList.Clear();
+                skillTargetList.AddRange(IsOther ? targetPlayerList : TargetEnemyList);
+#else
                 skillTargetList = (IsOther ? targetPlayerList : TargetEnemyList).ToList();
+#endif
                 lastSearchDistanceForSkillReady = distance;
                 return;
             }
