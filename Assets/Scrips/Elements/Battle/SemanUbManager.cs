@@ -513,6 +513,9 @@ namespace Elements.Battle
             public void OnEventCallback(int unitPos, int eventId)
             {
                 ObserveEvent(unitPos, eventId);
+#if AXIS_BATCH
+                if (action is not (Action.WAIT_UNIT_EVENT or Action.WAIT_UNIT_ANY_EVENT or Action.WAIT_EVENT)) return;
+#endif
                 if (!canProcess) return;
                 if (
                     (lastUpdateFrame < BattleHeaderController.CurrentFrameCount || eventId == (int)eSemanEvent.UB) &&
@@ -534,6 +537,9 @@ namespace Elements.Battle
             public void OnSkillCallBack(int unitPos, int skillId)
             {
                 ObserveSkill(unitPos, skillId);
+#if AXIS_BATCH
+                if (action is not (Action.WAIT_EXEC or Action.WAIT_UNIT_EXEC or Action.WAIT_UNIT_ACTION)) return;
+#endif
                 if (!canProcess) return;
                 if (lastUpdateFrame < BattleHeaderController.CurrentFrameCount && (
                     action == Action.WAIT_EXEC || (waitUnit == unitPos &&
@@ -558,6 +564,10 @@ namespace Elements.Battle
                     observedDelay--;
                     CaptureObservedAnchor();
                 }
+#if AXIS_BATCH
+                // Anchor observation is independent of readiness and must run before this guard.
+                if (action is not (Action.COUNTDOWN or Action.COUNTDOWN_EXCLUDE_IDLE)) return;
+#endif
                 if (canProcess && (action == Action.COUNTDOWN || action == Action.COUNTDOWN_EXCLUDE_IDLE && !IsIdle))
                     delay--;
             }
@@ -575,6 +585,9 @@ namespace Elements.Battle
             public void OnChangeStateCallBack(int unitPos, ActionState state)
             {
                 ObserveState(unitPos, state);
+#if AXIS_BATCH
+                if (action is not (Action.WAIT_UNIT_ACTION or Action.WAIT_UB)) return;
+#endif
                 if (!canProcess) return;
                 if ((action == Action.WAIT_UNIT_ACTION && waitUnit == unitPos && parent.State2Id.ContainsKey(state) && skillId == parent.State2Id[state]) ||
                     (state == ActionState.SKILL_1 && action == Action.WAIT_UB)
@@ -836,8 +849,22 @@ namespace Elements.Battle
                 auto2semanAll = CreateEmptyLanes();
                 auto2semanSequence = new List<int>();
             }
+#if AXIS_BATCH
+            // Build completely before publishing, including empty lanes and blocking genes.
+            var next = new Queue<UbStatus>[ublists.Count];
+            for (int lane = 0; lane < next.Length; ++lane)
+            {
+                var genes = ublists[lane] ?? throw new ArgumentNullException(nameof(ublists));
+                var queue = new Queue<UbStatus>(genes.Count);
+                for (int i = 0; i < genes.Count; ++i)
+                    queue.Enqueue(GetUbStatus(lane, genes[i], i));
+                next[lane] = queue;
+            }
+            queues = next;
+#else
             queues = ublists.Select((ublist, id) => new Queue<UbStatus>(
                 ublist.Select((num, geneIndex) => GetUbStatus(id, num, geneIndex)))).ToArray();
+#endif
         }
 
         public void BeginConversionRecording(
@@ -997,9 +1024,15 @@ namespace Elements.Battle
             {
                 for(int i = 0; i < queues.Length; i++)
                 {
+#if AXIS_BATCH
+                    if (queues[i].TryPeek(out var pending))
+#else
                     if (queues[i].Count > 0)
+#endif
                     {
+#if !AXIS_BATCH
                         var pending = queues[i].Peek();
+#endif
                         pending.ProcessFrame();
                         if (pending.anchorSatisfiedFrame < 0 && pending.IsSemanticAnchorSatisfied())
                         {
