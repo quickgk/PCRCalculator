@@ -25,6 +25,16 @@ jobs:
         env:
           DOTNET_TieredCompilation: '0'
         run: python3 scripts/AxisThroughput/compare.py
+      - name: Test the offline axis-batch upgrade with a synthetic entry point
+        run: |
+          python3 scripts/AxisThroughput/pack_batch.py
+          python3 scripts/AxisThroughput/test_batch.py
+          tar -C Builds -czf Builds/axis-batch-kit.tar.gz axis-batch-kit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: axis-batch-upgrade
+          path: Builds/axis-batch-kit.tar.gz
+          if-no-files-found: error
       - name: Check and build the standard Linux server
         run: |
           python3 scripts/test_build_server.py

@@ -48,3 +48,29 @@
 - 特征、非零索引、各路机制及不确定度计算改用固定上限的栈内临时空间。特征与阶段机制显式清零，其他缓冲区在读取前逐项写入。单路线长度上限保持 30。没有共享或回收已发布的战斗结果。
 - 只有种群内容发生改变时才重建可行父本和分数视图。新增、替换、灾变均使视图失效。升序表按反向下标读取原降序分位点，仍在每一次筛选时对照当前种群。父本顺序不变。
 - 拟合和模型观测仍受 stateLock 保护。保留同步更新顺序，避免在一次预测内混用不同版本的矩阵。需要从真实运行剖析中判断是否值得继续缩短这部分临界区。
+
+## 阶段四　回归和批量版升级
+
+OpenAI Codex 受 quickgk 委托制作的非商业修改版。源码见本仓库的 optimize/axis-throughput 分支，升级包的 build.json 记录了精确的提交链接和 SDK 版本。保留原作者及各依赖的许可声明。
+
+### 在 Ubuntu 22.04 使用现有的 axis-batch-1
+
+从验证任务下载 axis-batch-upgrade，放到原 axis-batch 的上一级目录。外层是 GitHub Actions 的 ZIP 文件。标准 Linux 服务端是另一份产物，不包含自定义 Excel 入口。升级工具只在本机读取你已有的 src/*.cs 和依赖，使用随包的 .NET 8 C# 编译器，无需联网还原 NuGet 包、安装 SDK 或上传数据。
+
+运行前请确认使用的是自己的可信批跑源码，装有 python3、unzip、tar 和原批跑所需的 .NET 8 运行时。等当前批次结束，确认磁盘可再容纳一份 app、db、src 和 xlsx。请在空的解压目录使用以下命令，示例假设原目录为同级 axis-batch。
+
+```bash
+unzip -n axis-batch-upgrade.zip
+tar -xzf axis-batch-kit.tar.gz
+python3 axis-batch-kit/upgrade.py axis-batch axis-batch-fast
+cd axis-batch-fast
+PCRCALC_AXIS_METRICS=1 bash run.sh 1 16 smoke >smoke.log 2>&1
+```
+
+工具只创建新目录，原程序和历史结果保留在原处。新版沿用 run.sh 参数、数据库和输入。原 src/rebuild.py 固定了旧提交，如需再次生成这个版本，请使用本升级工具。若报错或验证不通过，可以直接回到旧目录。不要把两个版本的 results 混用。
+
+核对 smoke 批次的 summary.csv、errors.log、details 和五种子复核，再进行长跑。设置 PCRCALC_AXIS_METRICS=1 会在任务收尾时向标准错误流输出一行 AXIS_PERF，重定向时在批跑日志或 server.log 中查找。eval 是评估次数，sim 是实际模拟次数，exact 和 prefix 记录整轴命中，seed 和 joined 记录样本命中及合并，alloc 和 gc_ms 是进程级分配估计与 GC 暂停毫秒数。
+
+### 开发验证
+
+在具有基线提交的仓库根目录执行 `python3 scripts/AxisThroughput/compare.py`。脚本提取原模型做逐项对照并测量预测函数，使用构造的战斗响应检查任务行为。再运行 `python3 scripts/AxisThroughput/pack_batch.py` 和 `python3 scripts/AxisThroughput/test_batch.py` 构建并测试升级包。打包步骤面向 Linux 构建机，需要 .NET 8 SDK 和全新的 Builds/axis-batch-kit 输出目录。测试入口只验证构建、代数、缓存计数和导出契约，不包含私有表格、数据库或真实战斗数据。
