@@ -1,0 +1,96 @@
+// Runs only in the synthetic Linux batch build.
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using Elements;
+using Elements.Battle;
+
+internal static class BatchHotPaths
+{
+    private sealed class Node
+    {
+        public Dictionary<int, int[]> enhance_level_ids { get; set; }
+    }
+
+    private static void CheckLevels()
+    {
+        var engine = new TeamEnhanceParameter();
+        var random = new Random(666);
+        var data = new Dictionary<int, Node>();
+        var levels = new Dictionary<int, int>();
+        for (int i = 0; i < 64; i++)
+        {
+            var ids = new Dictionary<int, int[]>();
+            for (int j = 0; j < i % 12; j++)
+            {
+                int key = j == 0 ? int.MaxValue : j == 1 ? int.MinValue : random.Next(1, 100000);
+                ids[key] = new[] { i * 100 + j, 0, -1, j + 1, j + 1 };
+            }
+            data.Add(i, new Node { enhance_level_ids = ids });
+        }
+        for (int index = -1; index <= 13; index++)
+        {
+            var expected = new List<int>();
+            foreach (var entry in data)
+            {
+                levels[entry.Key] = index;
+                var sorted = entry.Value.enhance_level_ids.OrderBy(p => p.Key).ToList();
+                if (index > 0 && index <= sorted.Count)
+                    expected.AddRange(sorted[index - 1].Value.Where(x => x > 0));
+            }
+            levels[1000] = 1;
+            if (!expected.SequenceEqual(engine.GetActivatedEnhanceIds(levels, data)))
+                throw new Exception("Enhance level order or filter changed: " + index);
+        }
+        Console.WriteLine("PASS 960 enhancement selections including empty, sparse, duplicate rewards and invalid levels");
+    }
+
+    private static void CheckTargetSnapshot()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        static UnitCtrl Unit() => (UnitCtrl)RuntimeHelpers.GetUninitializedObject(typeof(UnitCtrl));
+        var manager = (BattleManager)RuntimeHelpers.GetUninitializedObject(typeof(BattleManager));
+        var first = Unit();
+        var second = Unit();
+        var unit = Unit();
+        var type = typeof(UnitCtrl);
+        type.GetField("staticBattleManager", flags).SetValue(unit, manager);
+        unit.UnionBurstSkillId = 7;
+        unit.SkillAreaWidthList = new() { [7] = 0 };
+        var snapshot = type.GetProperty("skillTargetList", flags);
+        var source = unit.TargetEnemyList = new List<UnitCtrl> { first, second, first };
+        List<UnitCtrl> buffer = new();
+        snapshot.SetValue(unit, buffer);
+        for (int i = 1; i <= 4; i++)
+        {
+            manager.QueueUpdateSkillTarget();
+            type.GetField("skillTargetCacheKey", flags).SetValue(unit, i);
+            unit.IsOther = i >= 3;
+            if (unit.IsOther)
+                type.GetProperty("targetPlayerList", flags).SetValue(unit, source);
+            unit.UpdateSkillTarget();
+            var expected = source.ToArray();
+            source.Clear();
+            if (!ReferenceEquals(buffer, snapshot.GetValue(unit)) || buffer.Count != expected.Length ||
+                expected.Where((v, k) => !ReferenceEquals(v, buffer[k])).Any())
+                throw new Exception("Skill target list alias, order, stale entry or allocation");
+            source = i == 2 ? new List<UnitCtrl> { second, first } : new List<UnitCtrl>();
+        }
+        Console.WriteLine("PASS skill target reuse, order, source isolation and empty targets on both sides");
+    }
+
+    internal static void Check()
+    {
+        CheckLevels();
+        CheckTargetSnapshot();
+        var old = BeforeBatch.Exercise.Trace();
+        var current = AfterBatch.Exercise.Trace();
+        int previousReads = BeforeBatch.UnitCtrl.Reads;
+        int currentReads = AfterBatch.UnitCtrl.Reads;
+        if (!old.SequenceEqual(current) || previousReads <= currentReads)
+            throw new Exception("Semantic sequence, ready reads or anchor mismatch");
+        Console.WriteLine($"PASS {old.Count} semantic values, 768 frames, readiness reads {previousReads} -> {currentReads}");
+    }
+}

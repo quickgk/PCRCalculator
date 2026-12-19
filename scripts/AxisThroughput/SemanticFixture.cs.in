@@ -1,0 +1,80 @@
+// Compiled twice in a temporary test entry, with old and current SemanUbManager.
+// Supply deterministic readiness, state and time without the game database.
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+
+namespace SemanticFixture
+{
+    public static class BattleHeaderController { public static int CurrentFrameCount; }
+
+    public class UnitCtrl
+    {
+        public enum ActionState { IDLE, SKILL_1, ATK }
+        public Action<int, int> SemanOnStartAction, SemanOnExecAction;
+        public Action<int, ActionState> SemanOnChangeState;
+        public Action<int, eSemanEvent> SemanOnEventCallback;
+        public bool IsOther, Ready;
+        public static int Reads;
+        public bool IsSkillReady { get { Reads++; return Ready; } }
+        public ActionState CurrentState;
+    }
+
+    internal static class Exercise
+    {
+        internal static List<int> Trace()
+        {
+            UnitCtrl.Reads = 0;
+            var trace = new List<int>();
+            var manager = new SemanUbManager();
+            var units = Enumerable.Range(0, 5).Select(_ => new UnitCtrl()).ToList();
+            int[] genes = { 0, 3, 10002, 10901, 20012, 30100, 40001, 50002, 107002, 200101, 300102, -1 };
+            var field = typeof(SemanUbManager).GetField("queues", BindingFlags.Instance | BindingFlags.NonPublic);
+            for (int round = 0; round < genes.Length; ++round)
+            {
+                manager.Disable();
+                var lanes = Enumerable.Range(0, 5).Select(i => i == 4 && round % 2 == 0
+                    ? new List<int>() : new List<int> { genes[(round + i) % genes.Length], 1, -1 }).ToList();
+                manager.SetUbExec(lanes, round % 2 == 0 ? null : new List<int> { 0, 2, 1, 3, 4 });
+                manager.SetUnitCallBack(units, Array.Empty<UnitCtrl>());
+                var queues = (Queue<SemanUbManager.UbStatus>[])field.GetValue(manager);
+                foreach (var queue in queues)
+                    foreach (var entry in queue)
+                        if ((round & 2) != 0) entry.EnableAnchorObservation();
+
+                for (int f = 1; f <= 64; ++f)
+                {
+                    BattleHeaderController.CurrentFrameCount = f;
+                    for (int i = 0; i < 5; ++i)
+                    {
+                        units[i].Ready = (i + f) % 3 != 0;
+                        units[i].CurrentState = (UnitCtrl.ActionState)((f + i) % 3);
+                    }
+                    manager.OnEventCallBack(0, (eSemanEvent)(f % 10));
+                    manager.OnSkillEffectCallBack(0, f % 2 == 0 ? 0 : 2);
+                    manager.OnChangeStateCallBack(0, units[0].CurrentState);
+                    manager.ProcessFrame();
+                    for (int i = 0; i < 5; ++i)
+                    {
+                        bool fire = manager.IsUbExec(i);
+                        trace.Add(fire ? 1 : 0);
+                        trace.Add(queues[i].Count);
+                        if (queues[i].TryPeek(out var head))
+                        {
+                            trace.Add(head.geneIndex);
+                            trace.Add(head.geneValue);
+                            trace.Add((int)head.action);
+                            trace.Add(head.delay);
+                            trace.Add(head.trigger);
+                            trace.Add(head.anchorSatisfiedFrame);
+                            if (fire) manager.UbExecCallback(i);
+                        }
+                        trace.Add(manager.UBNums[i]);
+                    }
+                }
+            }
+            return trace;
+        }
+    }
+}

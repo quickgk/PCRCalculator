@@ -31,6 +31,7 @@ internal static class AxisBatch
         bool bench = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PCRCALC_BENCH_DIR"));
         if (bench && Directory.GetFiles("xlsx", "*.xlsx").Length != 1)
             throw new Exception("Unselected input in benchmark");
+        if (!bench) BatchHotPaths.Check();
         var job = new ServerOptimizationJob(new ServerOptimizationStartRequest
         {
             Template = new BattleSimulationRequest(), Seeds = new() { 17, 23, 31, 41, 53 },
@@ -62,6 +63,21 @@ internal static class AxisBatch
 """
 
 
+def add_hot_path_tests(src):
+    here = Path(__file__).parent
+    shutil.copyfile(here / 'BatchHotPaths.cs.in', src / 'BatchHotPaths.cs')
+    path = 'Assets/Scrips/Elements/Battle/SemanUbManager.cs'
+    revision = 'a8848e6daede20fc01dc1128d243c538fde6033c'
+    old = subprocess.check_output(['git', 'show', f'{revision}:{path}'], cwd=ROOT, encoding='utf-8')
+    new = (KIT / 'sources' / path).read_text(encoding='utf-8-sig')
+    fixture = (here / 'SemanticFixture.cs.in').read_text(encoding='utf-8')
+    for name, code in [('BeforeBatch', old), ('AfterBatch', new)]:
+        code = code.replace('namespace Elements.Battle', 'namespace ' + name)
+        code = code.replace('using static Elements.UnitCtrl;', 'using static ' + name + '.UnitCtrl;')
+        (src / (name + '.cs')).write_text(code, encoding='utf-8')
+        (src / (name + 'Inputs.cs')).write_text(fixture.replace('SemanticFixture', name), encoding='utf-8')
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
@@ -70,6 +86,7 @@ def main():
         for name in ('src', 'app', 'results', 'xlsx', 'db'):
             (src / name).mkdir(parents=True)
         (src / 'src/Program.cs').write_text(ENTRY)
+        add_hot_path_tests(src / 'src')
         (src / 'src/rebuild.py').touch()
         (src / 'run.sh').write_text('name=${3:-prod}\nmkdir -p "results/$name"\n'
                                     'if [[ ${STALL:-} = yes ]]; then sleep 60; fi\n'
