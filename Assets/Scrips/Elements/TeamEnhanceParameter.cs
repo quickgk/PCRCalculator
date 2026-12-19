@@ -307,6 +307,28 @@ namespace Elements
             return node?.enhance_level_ids?.Count ?? 0;
         }
 
+#if AXIS_BATCH
+        // Level is a one-based rank in key order. A fully unlocked node uses the
+        // greatest key, even if IDs are sparse and inserted out of order.
+        private static KeyValuePair<int, int[]> SelectEnhanceLevel(Dictionary<int, int[]> levels, int level)
+        {
+            if (level != 1 && level != levels.Count)
+                return levels.OrderBy(pair => pair.Key).ElementAt(level - 1);
+
+            var best = default(KeyValuePair<int, int[]>);
+            bool found = false;
+            foreach (var pair in levels)
+            {
+                if (!found || (level == 1 ? pair.Key < best.Key : pair.Key > best.Key))
+                {
+                    best = pair;
+                    found = true;
+                }
+            }
+            return best;
+        }
+#endif
+
         public List<int> GetActivatedEnhanceIds<T>(Dictionary<int, int> skillLevels, Dictionary<int, T> skillNodeDict)
             where T : class
         {
@@ -326,11 +348,13 @@ namespace Elements
                 if (enhanceLevelIdsProp != null &&
                     enhanceLevelIdsProp.GetValue(nodeData) is Dictionary<int, int[]> enhanceLevelIds)
                 {
-                    var sortedEnhanceLevelIds = enhanceLevelIds.OrderBy(kvp => kvp.Key).ToList();
-
-                    if (sortedEnhanceLevelIds.Count >= level)
+                    if (enhanceLevelIds.Count >= level)
                     {
-                        var kvp = sortedEnhanceLevelIds[level - 1];
+#if AXIS_BATCH
+                        var kvp = SelectEnhanceLevel(enhanceLevelIds, level);
+#else
+                        var kvp = enhanceLevelIds.OrderBy(pair => pair.Key).ToList()[level - 1];
+#endif
                         foreach (int enhanceId in kvp.Value)
                         {
                             if (enhanceId > 0)

@@ -662,7 +662,12 @@ namespace Elements
 
                 if (TalentSkillTreeManager.Instance is not null)
                 {
+#if AXIS_BATCH
+                    // The expansion is request-local. The player group already owns a separate copy.
+                    TalentSkillTreeManager.Instance.skillLevels = talentSkillLevels;
+#else
                     TalentSkillTreeManager.Instance.SetSkillLevels(req.TalentSkillNodeLevels);
+#endif
                 }
             }
 
@@ -680,7 +685,12 @@ namespace Elements
 
                 if (TeamSkillTreeManager.Instance is not null)
                 {
+#if AXIS_BATCH
+                    // The expansion is request-local. The player group already owns a separate copy.
+                    TeamSkillTreeManager.Instance.skillLevels = teamSkillLevels;
+#else
                     TeamSkillTreeManager.Instance.SetSkillLevels(req.MasterSkillNodeLevels);
+#endif
                 }
             }
 
