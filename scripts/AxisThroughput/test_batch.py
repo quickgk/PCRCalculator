@@ -1,6 +1,8 @@
 """Test the packaged compiler against an isolated stand-in for the user's private entry point."""
 from pathlib import Path
+import csv
 import os
+import time
 import shutil
 import subprocess
 import sys
@@ -16,6 +18,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using System.IO;
 
 internal static class AxisBatch
 {
@@ -23,22 +26,33 @@ internal static class AxisBatch
     internal static bool CaptureFrames => false;
     internal static void RecordFrames(int seed, object frames) { }
 
-    public static async Task Main()
+    public static async Task Main(string[] args)
     {
+        bool bench = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PCRCALC_BENCH_DIR"));
+        if (bench && Directory.GetFiles("xlsx", "*.xlsx").Length != 1)
+            throw new Exception("Unselected input in benchmark");
         var job = new ServerOptimizationJob(new ServerOptimizationStartRequest
         {
-            Template = new BattleSimulationRequest(), Seeds = new() { 17 },
+            Template = new BattleSimulationRequest(), Seeds = new() { 17, 23, 31, 41, 53 },
+            StrictSwitches = true,
             AllowedValues = Enumerable.Range(0, 5).Select(_ => new List<int> { 0 }).ToList(),
             PopulationMin = 50, MaxConcurrency = Workers
         }, (req, _) => Task.FromResult(new BattleSimulationResponse
         {
-            Success = true, CurrentSeed = 17, OptimizationFitness = 42,
-            SemanUBNum = new() { 1, 1, 1, 1, 1 }
+            Success = true, CurrentSeed = req.Settings.RandomSeed, OptimizationFitness = 42,
+            OnceResult = new() { currentDamage = 42 },
+            SemanUBNum = new() { 1, 1, 1, 1, 1 },
+            StrictSwitchRun = new() {
+                Version = StrictSwitchRun.ProtocolVersion, Seed = req.Settings.RandomSeed,
+                ContextVersion = "test", Binding = new[] { 1, 2, 3, 4, 5, 6 },
+                Anchors = new() { 0 }, Windows = new() { [0] = 1 }, UbTrace = new()
+            }
         }));
-        job.EvaluationLimit = 100;
+        job.EvaluationLimit = bench ? long.Parse(args[0]) * 50 : 100;
         job.Start();
         while (job.IsRunning) await Task.Delay(10);
         var state = job.Snapshot(false);
+        if (bench) return;
         if (state.Error != null || state.EvaluatedCount != 100 || state.Generation != 2 ||
             state.CacheHits == 0 || state.BestScore != 42 || job.ExportPopulation().Count == 0)
             throw new Exception("Batch evaluation limit: " + state.Error);
@@ -57,7 +71,11 @@ def main():
             (src / name).mkdir(parents=True)
         (src / 'src/Program.cs').write_text(ENTRY)
         (src / 'src/rebuild.py').touch()
-        (src / 'run.sh').write_text('exec dotnet app/PCRCalculatorServer.dll\n')
+        (src / 'run.sh').write_text('name=${3:-prod}\nmkdir -p "results/$name"\n'
+                                    'if [[ ${STALL:-} = yes ]]; then sleep 60; fi\n'
+                                    'exec dotnet app/PCRCalculatorServer.dll "$@"\n')
+        for case in ('D32', 'D31', 'D52', 'other'):
+            (src / 'xlsx' / (case + '.xlsx')).write_text(case)
         for f in APP.iterdir():
             if f.is_file() and f.name.endswith(('.dll', '.deps.json', '.runtimeconfig.json')):
                 shutil.copy2(f, src / 'app' / f.name)
@@ -67,13 +85,52 @@ def main():
         subprocess.run(cmd, check=True)
         if subprocess.run(cmd).returncode == 0 or original.read_bytes() != before or (dst / 'results').exists():
             raise RuntimeError("Original or results isolation failed")
-        completed = subprocess.run(['bash', 'run.sh'], cwd=dst, env=dict(os.environ, PCRCALC_AXIS_METRICS='1'),
+        completed = subprocess.run(['bash', 'run.sh'], cwd=dst, env=dict(os.environ, PCRCALC_AXIS_METRICS='1', PCRCALC_AXIS_INTERVAL='1'),
                                    timeout=60, stderr=subprocess.PIPE, text=True)
         print(completed.stderr)
         completed.check_returncode()
         if 'AXIS_PERF' not in completed.stderr or 'eval=100 ' not in completed.stderr:
             raise RuntimeError("Missing batch metrics")
         print('PASS offline upgrade, original unchanged, existing destination rejected')
+        prod = dst / 'results/prod/performance.csv'
+        rows = list(csv.DictReader(prod.open()))
+        if [(r['kind'], r['eval']) for r in rows] != [('interval', '50'), ('interval', '100'), ('final', '100')]:
+            raise RuntimeError('Production CSV boundaries')
+        before = prod.read_bytes()
+
+        def run(name, *args, success=True, **env):
+            result = subprocess.run(['bash', 'benchmark.sh', '--threads', '1', '--name', name, *args],
+                                    cwd=dst, timeout=35, env=dict(os.environ, **env))
+            if (result.returncode == 0) != success:
+                raise RuntimeError('Unexpected status for ' + name)
+            if success:
+                with (dst / 'benchmarks' / name / 'summary.csv').open(encoding='utf-8-sig') as fp:
+                    return list(csv.DictReader(fp))
+
+        short = ['--files', 'D32,D31,D52', '--generations', '2', '--seconds', '10']
+        result = run('baseline', *short)
+        if [r['file'] for r in result] != ['D32', 'D31', 'D52'] or any(r['eval'] != '100' for r in result):
+            raise RuntimeError('Selection or generation cap')
+        run('baseline', *short, success=False)
+        run('invalid', '--files', '../D32', success=False)
+        compare = run('comparison', *short, '--compare', 'benchmarks/baseline')
+        if not all(r['sim_s_delta_pct'] for r in compare):
+            raise RuntimeError('Missing automatic comparison')
+        fixed = run('fixed', '--files', 'D32', '--fixed', '16')
+        replay = run('replay', '--files', 'D32', '--replay', 'benchmarks/fixed')
+        if fixed[0]['sim'] != '80' or replay[0]['trace_equal'] != 'True':
+            raise RuntimeError('Replay did not validate all samples')
+        (dst / 'benchmarks/fixed/D32/axes.json').write_text('[]')
+        run('invalid_trace', '--files', 'D32', '--replay', 'benchmarks/fixed', success=False)
+        start = time.monotonic()
+        timed = run('timed', '--files', 'D31', '--seconds', '5', '--generations', '1000000')
+        if time.monotonic() - start > 8 or not 1 <= int(timed[0]['eval']) < 50000000:
+            raise RuntimeError('Search did not finish within budget')
+        start = time.monotonic()
+        run('stall', '--files', 'D52', '--seconds', '5', success=False, STALL='yes')
+        if time.monotonic() - start > 8 or prod.read_bytes() != before or (dst / 'results/probe').exists():
+            raise RuntimeError('Watchdog or production isolation failed')
+        print('PASS interval CSV, ordered files, generation and time limits, comparison, five-seed replay, watchdog')
 
 
 if __name__ == '__main__':

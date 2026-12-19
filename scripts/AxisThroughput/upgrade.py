@@ -72,7 +72,20 @@ def main():
         for name in ('app', 'src', 'db', 'xlsx'):
             if (src / name).is_dir():
                 shutil.copytree(src / name, out / name)
-        shutil.copy2(src / 'run.sh', out)
+        launcher = (src / 'run.sh').read_text(encoding='utf-8-sig')
+        marker = 'exec dotnet app/PCRCalculatorServer.dll'
+        if launcher.count(marker) != 1:
+            raise SystemExit('未识别的启动命令，原目录未修改。')
+        if '# axis-performance-csv' not in launcher:
+            launcher = launcher.replace(marker, '''# axis-performance-csv
+if [[ ${PCRCALC_AXIS_METRICS:-0} == 1 && ${name:-} =~ ^[A-Za-z0-9_-]+$ ]]; then
+    export PCRCALC_AXIS_CSV="$PWD/results/$name/performance.csv"
+fi
+''' + marker)
+        (out / 'run.sh').write_text(launcher, encoding='utf-8')
+        shutil.copymode(src / 'run.sh', out / 'run.sh')
+        for name in ('benchmark.sh', 'benchmark.py', 'BENCHMARK.md'):
+            shutil.copy2(KIT / name, out)
         if (src / 'README.md').is_file():
             shutil.copy2(src / 'README.md', out)
         shutil.copy2(KIT / 'LICENSE', out)
