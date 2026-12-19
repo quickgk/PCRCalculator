@@ -74,8 +74,11 @@ def main():
         (src / 'run.sh').write_text('name=${3:-prod}\nmkdir -p "results/$name"\n'
                                     'if [[ ${STALL:-} = yes ]]; then sleep 60; fi\n'
                                     'exec dotnet app/PCRCalculatorServer.dll "$@"\n')
-        for case in ('D32', 'D31', 'D52', 'other'):
-            (src / 'xlsx' / (case + '.xlsx')).write_text(case)
+        # Synthetic long input names cover the actual batch naming convention.
+        long_name = 'D32-D3-测试队伍-12345w.xlsx'
+        for filename in (long_name, 'D31_测试.XLSX', 'D52.xlsx', 'other.xlsx',
+                         'D320-D3-另一份.xlsx', '~$D32-临时.xlsx'):
+            (src / 'xlsx' / filename).write_text(filename)
         for f in APP.iterdir():
             if f.is_file() and f.name.endswith(('.dll', '.deps.json', '.runtimeconfig.json')):
                 shutil.copy2(f, src / 'app' / f.name)
@@ -107,10 +110,32 @@ def main():
                 with (dst / 'benchmarks' / name / 'summary.csv').open(encoding='utf-8-sig') as fp:
                     return list(csv.DictReader(fp))
 
+        def preview(files, expected):
+            command = ['bash', 'benchmark.sh', '--files', files, '--dry-run', '--name', 'preview']
+            check = subprocess.run(command, cwd=dst, timeout=3, capture_output=True, text=True)
+            if (check.returncode == 0) != expected or (dst / 'benchmarks').exists():
+                raise RuntimeError('Dry run wrote results or picked the wrong file: ' + check.stdout + check.stderr)
+            return check.stdout
+
+        output = preview('D32,D31,D52', True)
+        if 'D32 -> ' + long_name not in output or 'D320' in output:
+            raise RuntimeError('Incorrect ID mapping')
+        preview('D3', False)
+        preview('D32,d32', False)
+        preview('../D32', False)
+        extra = dst / 'xlsx/D32-D3-重复.xlsx'
+        extra.touch()
+        preview('D32', False)
+        preview(long_name, True)
+        extra.unlink()
+        print('PASS long names, D32 vs D320, duplicate IDs, exact choice and no-launch preview')
+
         short = ['--files', 'D32,D31,D52', '--generations', '2', '--seconds', '10']
         result = run('baseline', *short)
         if [r['file'] for r in result] != ['D32', 'D31', 'D52'] or any(r['eval'] != '100' for r in result):
             raise RuntimeError('Selection or generation cap')
+        if [r['source'] for r in result] != [long_name, 'D31_测试.XLSX', 'D52.xlsx']:
+            raise RuntimeError('Unexpected input names')
         run('baseline', *short, success=False)
         run('invalid', '--files', '../D32', success=False)
         compare = run('comparison', *short, '--compare', 'benchmarks/baseline')

@@ -26,9 +26,39 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def resolve_inputs(selectors):
+    """Resolve each short ID once, retaining its stable results key and actual workbook."""
+    directory = ROOT / 'xlsx'
+    choices = sorted(p for p in directory.iterdir()
+                     if p.is_file() and p.suffix.lower() == '.xlsx' and not p.name.startswith('~$'))
+    selected = {}
+    for selector in selectors:
+        raw = selector.strip()
+        stem = raw[:-5] if raw.lower().endswith('.xlsx') else raw
+        code = re.match(r'^(D[0-9]+)(?:[-_ ]|$)', stem, re.ASCII | re.I)
+        label = code.group(1).upper() if code else stem
+        if not SAFE.fullmatch(label) or '/' in raw or '\\' in raw or not raw.isprintable():
+            raise ValueError(f'文件名无效 {raw!r}，请使用编号或单个文件名')
+        if code and stem.upper() == label and not raw.lower().endswith('.xlsx'):
+            # A delimiter prevents D32 from accidentally selecting D320 or D321.
+            token = re.compile(re.escape(label) + r'(?:[-_ ]|$)', re.ASCII | re.I)
+            matches = [p for p in choices if token.match(p.stem)]
+        else:
+            matches = [p for p in choices if p.stem.casefold() == stem.casefold()]
+        if not matches:
+            raise ValueError(f'在 {directory} 找不到 {raw}，可用文件为 {[p.name for p in choices]}，尚未启动')
+        if len(matches) > 1:
+            raise ValueError(f'{raw} 匹配多个文件 {[p.name for p in matches]}，请指定完整文件名')
+        if label in selected or matches[0] in selected.values():
+            raise ValueError(f'重复选表 {raw}，同一编号每批只能选一次')
+        selected[label] = matches[0]
+    return selected
+
+
 def arguments():
     parser = argparse.ArgumentParser(description='每份表单独限时，所有输出位于 benchmarks 内。')
-    parser.add_argument('--files', default='D32,D31,D52', help='按指定顺序运行，例如 D32,D31,D52')
+    parser.add_argument('--files', default='D32,D31,D52', help='逗号分隔的编号或完整文件名，例如 D32,D31,D52')
+    parser.add_argument('--dry-run', action='store_true', help='只检查选表与基线，不创建批次或启动模拟')
     parser.add_argument('--threads', type=int, default=min(16, len(os.sched_getaffinity(0))))
     parser.add_argument('--seconds', type=int, default=60, help='单份测试的进程预算，含初始化')
     parser.add_argument('--seed', type=int, default=666, help='搜索随机种子，保留工作簿的五个战斗种子')
@@ -39,10 +69,9 @@ def arguments():
     modes.add_argument('--fixed', type=int, help='生成固定数量的候选，逐个跑完整五种子')
     modes.add_argument('--replay', type=Path, help='读取之前的固定候选并逐场比较')
     a = parser.parse_args()
-    a.files = [x.strip().removesuffix('.xlsx') for x in a.files.split(',')]
-    if (not SAFE.fullmatch(a.name) or not all(SAFE.fullmatch(x) for x in a.files)
-            or len(set(a.files)) != len(a.files)):
-        parser.error('批次名或文件名无效，不能重复选表')
+    if not SAFE.fullmatch(a.name):
+        parser.error('批次名无效')
+    a.files = resolve_inputs(a.files.split(','))
     if not 1 <= a.threads <= len(os.sched_getaffinity(0)) or not 5 <= a.seconds <= 3600:
         parser.error('线程数必须在当前进程允许的范围内，每份表的预算为 5 到 3600 秒')
     if not 1 <= a.generations <= 1000000 or not 0 <= a.seed < 2**31:
@@ -63,7 +92,7 @@ def baseline(a):
         rows = {r['file']: r for r in csv.DictReader(fp)}
     for name in a.files:
         old = rows.get(name)
-        if not old or old['sha256'] != digest(ROOT / 'xlsx' / (name + '.xlsx')):
+        if not old or old['sha256'] != digest(a.files[name]):
             raise ValueError(f'{name} 的文件或基线不一致')
         if a.replay:
             if old['mode'] not in ('fixed', 'replay') or int(old['fixed_axes']) < 1:
@@ -83,7 +112,9 @@ def isolate(root, xlsx):
     (root / 'app').mkdir()
     (root / 'xlsx').mkdir()
     shutil.copy2(ROOT / 'run.sh', root / 'run.sh')
-    shutil.copy2(xlsx, root / 'xlsx' / xlsx.name)
+    # Linux globbing is case-sensitive. Only normalize the temporary copy's extension.
+    staged = root / 'xlsx' / xlsx.with_suffix('.xlsx').name
+    shutil.copy2(xlsx, staged)
     for item in (ROOT / 'app').iterdir():
         target = root / 'app' / item.name
         if item.is_file() and item.name.startswith('PCRCalculatorServer.'):
@@ -92,6 +123,7 @@ def isolate(root, xlsx):
             target.symlink_to(item, target_is_directory=item.is_dir())
     if (ROOT / 'db').is_dir():
         (root / 'db').symlink_to(ROOT / 'db', target_is_directory=True)
+    return staged
 
 
 def stop_child(process):
@@ -109,7 +141,7 @@ def stop_child(process):
 
 
 def run_case(a, folder, name, previous):
-    source = ROOT / 'xlsx' / (name + '.xlsx')
+    source = a.files[name]
     dest = folder / name
     dest.mkdir()
     count = a.fixed or 1
@@ -118,7 +150,10 @@ def run_case(a, folder, name, previous):
         shutil.copyfile(a.replay / name / 'axes.json', dest / 'axes.json')
     with tempfile.TemporaryDirectory(dir=folder, prefix='work-') as temp:
         work = Path(temp)
-        isolate(work, source)
+        staged = isolate(work, source)
+        input_hash = digest(staged)
+        if previous and input_hash != previous['sha256']:
+            raise ValueError(f'{name} 在基线检查后发生变化，取消运行')
         env = dict(os.environ, PCRCALC_BENCH_DIR=str(dest), PCRCALC_AXIS_METRICS='1')
         # Allow the workers to finish an already dispatched battle before the hard deadline.
         options = dict(Mode=a.mode, SearchSeed=a.seed, Count=count,
@@ -142,9 +177,8 @@ def run_case(a, folder, name, previous):
         wall = time.monotonic() - start
         if not (dest / 'done').is_file():
             raise RuntimeError(f'{name} 超时或运行未完成，已停止本次短测，请检查 {dest}/run.log 和 server.log')
-        if list((work / 'xlsx').glob('*.xlsx')) != [work / 'xlsx' / source.name]:
+        if list((work / 'xlsx').glob('*.xlsx')) != [staged] or digest(staged) != input_hash:
             raise RuntimeError('测试目录的输入集合已改变')
-        input_hash = digest(work / 'xlsx' / source.name)
     with (dest / 'performance.csv').open(encoding='utf-8-sig', newline='') as fp:
         samples = list(csv.DictReader(fp))
     if not samples or samples[-1]['kind'] != 'final' or (dest / 'done').read_text() != samples[-1]['job']:
@@ -153,7 +187,7 @@ def run_case(a, folder, name, previous):
     sim = int(data['sim'])
     if not sim or not int(data['ms']):
         raise ValueError('模拟样本太少，请增大秒数')
-    row = dict(file=name, sha256=input_hash, mode=a.mode, search_seed=a.seed, budget_s=a.seconds,
+    row = dict(file=name, source=source.name, sha256=input_hash, mode=a.mode, search_seed=a.seed, budget_s=a.seconds,
                limit=a.generations, wall_s=round(wall, 3), **data)
     row['mib_per_sim'] = round(int(data['alloc']) / sim / 2**20, 4)
     row['gc_pct'] = round(float(data['gc_ms']) * 100 / int(data['ms']), 3)
@@ -176,10 +210,12 @@ def main():
     os.umask(0o077)
     a = arguments()
     folder = BENCH / a.name
-    for name in a.files:
-        if not (ROOT / 'xlsx' / (name + '.xlsx')).is_file():
-            raise ValueError(f'找不到 {name}.xlsx，尚未启动')
     prior = baseline(a)
+    for name, path in a.files.items():
+        print(f'{name} -> {path.name}', flush=True)
+    if a.dry_run:
+        print('选表检查通过，未启动模拟。')
+        return 0
     folder.mkdir(parents=True, exist_ok=False)
     print(f'每表进程预算 {a.seconds} 秒，共 {len(a.files)} 表。输出 {folder}', flush=True)
     shutil.copyfile(ROOT / 'axis-build.json', folder / 'axis-build.json')
