@@ -9,6 +9,7 @@
   </PropertyGroup>
 
 	<ItemGroup>
+		<InternalsVisibleTo Include="AxisThroughput.Tests" />
 		<Compile Include="../Assets/Scrips/**/*.cs" />
 		<Compile Include="../Assets/Spine/spine-csharp/**/*.cs" />
 		<Compile Include="../Assets/Spine/spine-unity/Asset Types/AtlasAsset.cs" />

@@ -1,0 +1,37 @@
+name: Axis throughput validation
+
+on:
+  push:
+    branches: ['optimize/axis-throughput']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 20
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Check optimization results, concurrency and prediction allocations
+        env:
+          DOTNET_TieredCompilation: '0'
+        run: python3 scripts/AxisThroughput/compare.py
+      - name: Check and build the standard Linux server
+        run: |
+          python3 scripts/test_build_server.py
+          bash build.sh --target linux
+          unzip -tq Builds/mzq-linux-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: axis-throughput-linux-x64
+          path: Builds/mzq-linux-x64.zip
+          if-no-files-found: error

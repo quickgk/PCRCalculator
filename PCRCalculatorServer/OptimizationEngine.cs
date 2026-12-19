@@ -232,8 +232,12 @@ namespace PCRCalculatorServer
 
         internal bool IsRunning => running;
 
-        internal ServerOptimizationJob(ServerOptimizationStartRequest request)
+        private readonly Func<BattleSimulationRequest, CancellationToken, Task<BattleSimulationResponse>> simulateSingle;
+
+        internal ServerOptimizationJob(ServerOptimizationStartRequest request,
+            Func<BattleSimulationRequest, CancellationToken, Task<BattleSimulationResponse>> simulate = null)
         {
+            simulateSingle = simulate ?? ApiController.SimulateSingleAsync;
             config = request;
             template = request.Template;
             effectiveTarget = request.Target == SemanOptimizationTarget.ExpectedDamage
@@ -604,7 +608,7 @@ namespace PCRCalculatorServer
             }
         }
 
-        private async Task EvaluateSuffixAsync(List<List<int>> suffix, CancellationToken token)
+        internal async Task EvaluateSuffixAsync(List<List<int>> suffix, CancellationToken token)
         {
             var full = CombineFull(suffix);
             var key = useSequenceCache || seedCache != null ? SequenceKey(full) : null;
@@ -902,7 +906,7 @@ namespace PCRCalculatorServer
             {
                 token.ThrowIfCancellationRequested();
                 Interlocked.Increment(ref totalSimulations);
-                return await ApiController.SimulateSingleAsync(request, token).ConfigureAwait(false);
+                return await simulateSingle(request, token).ConfigureAwait(false);
             }
             finally
             {
