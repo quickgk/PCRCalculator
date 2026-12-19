@@ -185,6 +185,9 @@ namespace PCRCalculatorServer
 
         private readonly object stateLock = new();
         private readonly List<Individual> population = new();
+        private readonly List<Individual> feasibleParents = new();
+        private readonly List<double> stageScores = new();
+        private bool populationViewDirty = true;
         private OptimizationFifo<string, CachedEval> exactCache;
         private readonly SeedSimulationCache seedCache;
         private readonly Dictionary<(int, int, int, int, int), LinkedList<CachedEval>> prefixBuckets = new();
@@ -510,19 +513,21 @@ namespace PCRCalculatorServer
 
         private List<List<int>> ProposeNextSuffix()
         {
+            bool hasFeasible;
+            ServerSurrogateModel.Predictor predictor;
+            List<(List<List<int>> Suffix, ServerSurrogateModel.Prediction Pred)> candidates;
             lock (stateLock)
             {
                 if (population.Count < 4)
                     return config.StrictSwitches ? CreateStructuredExplorationSuffixLocked(null) : CreateRandomSuffixLocked();
 
-                var feasiblePool = config.StrictSwitches
-                    ? population.Where(p => p.Fitness.HasValue).ToList()
-                    : population;
-                bool hasFeasible = feasiblePool.Count > 0;
+                if (config.StrictSwitches) RefreshPopulationViewLocked();
+                var feasiblePool = config.StrictSwitches ? feasibleParents : population;
+                hasFeasible = feasiblePool.Count > 0;
                 bool useSurrogate = surrogate.IsReady(SurrogateMinSamples, config.StrictSwitches);
                 int trials = useSurrogate ? 12 : 1;
 
-                var candidates = new List<(List<List<int>> Suffix, ServerSurrogateModel.Prediction Pred)>(trials);
+                candidates = new(trials);
                 for (int t = 0; t < trials; t++)
                 {
                     List<List<int>> child;
@@ -549,11 +554,22 @@ namespace PCRCalculatorServer
                     if (!useSurrogate)
                         return child;
 
-                    var full = CombineFull(child);
-                    var pred = surrogate.Predict(full, config.StrictSwitches);
-                    candidates.Add((child, pred));
+                    candidates.Add((child, default));
                 }
+                predictor = surrogate.CapturePredictor();
+            }
 
+            // Children are private copies. One prediction batch sees a single fitted model,
+            // even when another worker observes a sample or publishes a refit meanwhile.
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var child = candidates[i].Suffix;
+                candidates[i] = (child, predictor.Predict(CombineFull(child), config.StrictSwitches));
+            }
+
+            // Tie breaking uses the shared RNG, still serialized with parent selection.
+            lock (stateLock)
+            {
                 if (config.StrictSwitches)
                 {
                     if (!hasFeasible)
@@ -940,11 +956,15 @@ namespace PCRCalculatorServer
             if (dupIndex >= 0)
             {
                 if (ind.SortScore > population[dupIndex].SortScore)
+                {
                     population[dupIndex] = ind;
+                    populationViewDirty = true;
+                }
             }
             else if (population.Count < popCap)
             {
                 population.Add(ind);
+                populationViewDirty = true;
             }
             else
             {
@@ -959,7 +979,10 @@ namespace PCRCalculatorServer
                     }
                 }
                 if (ind.SortScore >= worstScore)
+                {
                     population[worstIdx] = ind;
+                    populationViewDirty = true;
+                }
             }
 
             if (realFitness.HasValue && realFitness.Value > bestScore)
@@ -1021,6 +1044,7 @@ namespace PCRCalculatorServer
 
             population.Clear();
             population.AddRange(kept);
+            populationViewDirty = true;
 
             // Inject fresh strict-switch-friendly candidates strictly within user AllowedValues.
             int injectBudget = Math.Min(genStep, Math.Max(8, popCap / 5));
@@ -1092,13 +1116,31 @@ namespace PCRCalculatorServer
             foreach (var r in dominated) paretoFront.Remove(r);
         }
 
+        // Both views are consumed only inside stateLock. Preserve parent order and
+        // invalidate on every population edit, including catastrophe replacement.
+        private void RefreshPopulationViewLocked()
+        {
+            if (!populationViewDirty) return;
+            feasibleParents.Clear();
+            stageScores.Clear();
+            foreach (var individual in population)
+            {
+                if (!individual.Fitness.HasValue) continue;
+                feasibleParents.Add(individual);
+                if (seeds.Length > 1) stageScores.Add(individual.Fitness.Value);
+            }
+            stageScores.Sort();
+            populationViewDirty = false;
+        }
+
         private bool ShouldPassStageLocked(double score, double percentile)
         {
             if (population.Count < 10) return true;
-            var scores = population.Where(p => p.Fitness.HasValue).Select(p => p.Fitness.Value).OrderByDescending(x => x).ToList();
-            if (scores.Count < 6) return true;
-            int idx = Math.Min(scores.Count - 1, Math.Max(5, (int)Math.Ceiling(scores.Count * percentile)));
-            return score >= scores[idx];
+            RefreshPopulationViewLocked();
+            int count = stageScores.Count;
+            if (count < 6) return true;
+            int idx = Math.Min(count - 1, Math.Max(5, (int)Math.Ceiling(count * percentile)));
+            return score >= stageScores[count - 1 - idx];
         }
 
         private Individual TournamentSelectLocked(List<Individual> pool)
@@ -1141,8 +1183,8 @@ namespace PCRCalculatorServer
                 if (lowSwitch)
                 {
                     int pivot = rng.Next(0, minLen);
-                    var source = config.StrictSwitches && rng.NextDouble() < 0.75 ? allowedFriendly[lane] : allowed.ToArray();
-                    int val = source[rng.Next(source.Length)];
+                    IReadOnlyList<int> source = config.StrictSwitches && rng.NextDouble() < 0.75 ? allowedFriendly[lane] : allowed;
+                    int val = source[rng.Next(source.Count)];
                     for (int k = pivot; k < minLen; k++)
                         gene[k] = val;
                 }
@@ -1512,7 +1554,7 @@ namespace PCRCalculatorServer
 
         internal void Observe(List<List<int>> seq, double? fitness, List<int> ubCounts, bool hasFeasibility)
         {
-            var effLens = new int[5];
+            Span<int> effLens = stackalloc int[5];
             for (int lane = 0; lane < 5; lane++)
             {
                 int ub = ubCounts != null && lane < ubCounts.Count ? Math.Min(MaxCausalLen, Math.Max(0, ubCounts[lane])) : 0;
@@ -1520,8 +1562,12 @@ namespace PCRCalculatorServer
                 effLens[lane] = Math.Min(MaxCausalLen, ub + 1);
             }
 
-            var feat = Extract(seq, effLens);
-            var nz = CollectNonZero(feat, out int nzCount);
+            Span<double> feat = stackalloc double[Dim];
+            Extract(seq, effLens, feat);
+            Span<int> nz = stackalloc int[Dim];
+            int nzCount = 0;
+            for (int i = 0; i < Dim; i++)
+                if (feat[i] != 0.0) nz[nzCount++] = i;
 
             bool isFeasible = fitness.HasValue && fitness.Value > 0.0;
             double feas = isFeasible ? 1.0 : 0.0;
@@ -1596,33 +1642,56 @@ namespace PCRCalculatorServer
             }
         }
 
-        internal Prediction Predict(List<List<int>> seq, bool hasFeasibility)
+        internal Predictor CapturePredictor() => new(this);
+
+        // Refit replaces both factors and coefficient vectors instead of mutating them.
+        // Capture only those immutable references and the five current effective lengths.
+        internal readonly struct Predictor
         {
-            var effLens = new int[5];
-            for (int lane = 0; lane < 5; lane++)
+            private readonly double[,] cholAll, cholDmg;
+            private readonly double[] wFeas, wDmg;
+            private readonly double meanFeas, meanLogDmg;
+            private readonly int[] effLens;
+
+            internal Predictor(ServerSurrogateModel model)
             {
-                int avgUb = sampleCount > 0 ? (int)Math.Round((double)sumObservedUb[lane] / sampleCount) : 2;
-                effLens[lane] = Math.Min(MaxCausalLen, Math.Max(1, avgUb + 1));
+                cholAll = model.cholAll;
+                cholDmg = model.cholDmg;
+                wFeas = model.wFeas;
+                wDmg = model.wDmg;
+                meanFeas = model.meanFeas;
+                meanLogDmg = model.meanLogDmg;
+                effLens = new int[5];
+                for (int lane = 0; lane < 5; lane++)
+                {
+                    int avgUb = model.sampleCount > 0
+                        ? (int)Math.Round((double)model.sumObservedUb[lane] / model.sampleCount) : 2;
+                    effLens[lane] = Math.Min(MaxCausalLen, Math.Max(1, avgUb + 1));
+                }
             }
 
-            var feat = Extract(seq, effLens);
-            double feas = 1.0;
-            if (hasFeasibility && wFeas != null)
-                feas = Math.Max(0.0, Math.Min(1.0, meanFeas + Dot(feat, wFeas)));
+            internal Prediction Predict(List<List<int>> seq, bool hasFeasibility)
+            {
+                Span<double> feat = stackalloc double[Dim];
+                Extract(seq, effLens, feat);
+                double feas = 1.0;
+                if (hasFeasibility && wFeas != null)
+                    feas = Math.Max(0.0, Math.Min(1.0, meanFeas + Dot(feat, wFeas)));
 
-            bool hasDmg = wDmg != null && cholDmg != null;
-            double dmg = hasDmg ? meanLogDmg + Dot(feat, wDmg) : 0.0;
-            double uncAll = cholAll != null ? ComputeUncertainty(cholAll, feat) : 1.0;
-            double uncDmg = hasDmg ? ComputeUncertainty(cholDmg, feat) : uncAll;
-            return new Prediction(feas, dmg, uncAll, uncDmg, hasDmg);
+                bool hasDmg = wDmg != null && cholDmg != null;
+                double dmg = hasDmg ? meanLogDmg + Dot(feat, wDmg) : 0.0;
+                double uncAll = cholAll != null ? ComputeUncertainty(cholAll, feat) : 1.0;
+                double uncDmg = hasDmg ? ComputeUncertainty(cholDmg, feat) : uncAll;
+                return new Prediction(feas, dmg, uncAll, uncDmg, hasDmg);
+            }
         }
 
-        private static double[] Extract(List<List<int>> seq, int[] effLens)
+        private static void Extract(List<List<int>> seq, ReadOnlySpan<int> effLens, Span<double> feat)
         {
-            var feat = new double[Dim];
+            feat.Clear();
             feat[0] = 1.0;
 
-            var mechs = new int[5][];
+            Span<int> mechs = stackalloc int[5 * MaxCausalLen];
             int maxLen = 0;
             int totalEffLen = 0;
             int totalAuto = 0;
@@ -1635,7 +1704,8 @@ namespace PCRCalculatorServer
             int totalEarlyCount = 0;
             int totalLateRush = 0;
             int totalLateCount = 0;
-            var stageMech = new int[5, 4];
+            Span<int> stageMech = stackalloc int[5 * 4];
+            stageMech.Clear();
 
             for (int lane = 0; lane < 5; lane++)
             {
@@ -1643,8 +1713,7 @@ namespace PCRCalculatorServer
                 int len = Math.Max(1, effLens[lane]);
                 if (len > maxLen) maxLen = len;
                 totalEffLen += len;
-                var laneMechs = new int[len];
-                mechs[lane] = laneMechs;
+                var laneMechs = mechs.Slice(lane * MaxCausalLen, len);
 
                 int laneRush = 0, laneAuto = 0, laneUb = 0, laneSkill = 0, laneRisky = 0, laneSwitches = 0, laneEarlyPres = 0;
                 int prevGene = 0;
@@ -1690,7 +1759,7 @@ namespace PCRCalculatorServer
 
                     int stage = Math.Min(3, pos / 3);
                     if (mech != MechRush)
-                        stageMech[lane, stage] = mech;
+                        stageMech[lane * 4 + stage] = mech;
 
                     // Single-gene exact & mechanism features.
                     AddSignedHash(feat, Hash3(1, lane, pos, gene), 0.70);
@@ -1737,13 +1806,13 @@ namespace PCRCalculatorServer
             {
                 for (int a = 0; a < 5; a++)
                 {
-                    if (pos >= mechs[a].Length) continue;
-                    int ma = mechs[a][pos];
+                    if (pos >= effLens[a]) continue;
+                    int ma = mechs[a * MaxCausalLen + pos];
                     if (ma != MechAuto) continue;
                     for (int b = a + 1; b < 5; b++)
                     {
-                        if (pos >= mechs[b].Length) continue;
-                        int mb = mechs[b][pos];
+                        if (pos >= effLens[b]) continue;
+                        int mb = mechs[b * MaxCausalLen + pos];
                         if (mb == MechAuto)
                         {
                             autoConflictPairs++;
@@ -1763,10 +1832,10 @@ namespace PCRCalculatorServer
             {
                 for (int a = 0; a < 5; a++)
                 {
-                    int ma = stageMech[a, stage];
+                    int ma = stageMech[a * 4 + stage];
                     for (int b = a + 1; b < 5; b++)
                     {
-                        int mb = stageMech[b, stage];
+                        int mb = stageMech[b * 4 + stage];
                         if (ma != MechRush || mb != MechRush)
                             AddSignedHash(feat, Hash5(7, stage, a, ma, b, mb), 0.30);
                     }
@@ -1798,7 +1867,6 @@ namespace PCRCalculatorServer
                     feat[i] *= invNorm;
             }
 
-            return feat;
         }
 
         private static int ClassifyGene(int lane, int gene, out int waitUnit)
@@ -1822,7 +1890,7 @@ namespace PCRCalculatorServer
             return MechRiskyDelay;
         }
 
-        private static void AddSignedHash(double[] feat, int hash, double weight)
+        private static void AddSignedHash(Span<double> feat, int hash, double weight)
         {
             int idx = HashOffset + ((hash & 0x7fffffff) % HashDim);
             double sign = (hash & 1) == 0 ? 1.0 : -1.0;
@@ -1861,19 +1929,7 @@ namespace PCRCalculatorServer
             }
         }
 
-        private static int[] CollectNonZero(double[] feat, out int count)
-        {
-            var nz = new int[Dim];
-            int c = 0;
-            for (int i = 0; i < Dim; i++)
-            {
-                if (feat[i] != 0.0) nz[c++] = i;
-            }
-            count = c;
-            return nz;
-        }
-
-        private static double Dot(double[] a, double[] b)
+        private static double Dot(ReadOnlySpan<double> a, double[] b)
         {
             double sum = 0.0;
             for (int i = 0; i < Dim; i++)
@@ -1924,9 +1980,9 @@ namespace PCRCalculatorServer
         }
 
         // Computes LinUCB uncertainty sqrt(x^T A^-1 x) = ||L^-1 x||_2 via forward substitution.
-        private static double ComputeUncertainty(double[,] l, double[] feat)
+        private static double ComputeUncertainty(double[,] l, ReadOnlySpan<double> feat)
         {
-            var v = new double[Dim];
+            Span<double> v = stackalloc double[Dim];
             double normSq = 0.0;
             for (int i = 0; i < Dim; i++)
             {
