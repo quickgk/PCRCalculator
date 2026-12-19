@@ -74,3 +74,29 @@ PCRCALC_AXIS_METRICS=1 bash run.sh 1 16 smoke >smoke.log 2>&1
 ### 开发验证
 
 在具有基线提交的仓库根目录执行 `python3 scripts/AxisThroughput/compare.py`。脚本提取原模型做逐项对照并测量预测函数，使用构造的战斗响应检查任务行为。再运行 `python3 scripts/AxisThroughput/pack_batch.py` 和 `python3 scripts/AxisThroughput/test_batch.py` 构建并测试升级包。打包步骤面向 Linux 构建机，需要 .NET 8 SDK 和全新的 Builds/axis-batch-kit 输出目录。测试入口只验证构建、代数、缓存计数和导出契约，不包含私有表格、数据库或真实战斗数据。
+
+### 已保存的验证结果
+
+测试版本 [0f738fb](https://github.com/quickgk/PCRCalculator/commit/0f738fb71c80a183953d9e4c26de5e4a6b14fb9c)，[Ubuntu 22.04 验证日志](https://github.com/quickgk/PCRCalculator/actions/runs/50455506898) 和 [独立编译记录](https://github.com/quickgk/PCRCalculator/actions/runs/50455506906)。Release 编译 0 错误，173 条警告。未发布 Release。
+
+| 检查 | 结果 |
+| --- | --- |
+| 模型一致性 | 128 步训练，256 组预测的可行概率、伤害预测、两种不确定度和伤害模型状态均与 b827be5c 一致。跨重新拟合保留的快照通过并发读取验证 |
+| 预测微基准 | 预热后 2000 次预测，基线分配 13856000 字节，用时 154.11 ms。复用已捕获快照分配 0 字节，用时 145.27 ms。仅覆盖单线程预测调用，未计入创建快照、生成子代或战斗 |
+| 复用与并发 | FIFO 边界、32 个重叠请求、异常与取消后重试、种子及任务隔离、非固定随机绕过均通过 |
+| 五种子流程 | 构造响应验证了五次语义模拟与五次独立纯开关回放、阻塞位、尾部前缀命中，以及一场和两场提前筛选不授予可行资格 |
+| 批跑工具 | 替代入口编译及运行通过。两代共 100 次评估，含缓存命中。最终种群可导出，原 DLL 未改变，已存在的目标路径被拒绝 |
+| 打包 | 两项打包脚本测试和标准 Linux ZIP 完整性检查通过 |
+
+这些测试使用合成战斗响应。尚未在实际 EPYC 机器和 13 份输入上测量吞吐，也未使用实际的私有批跑入口进行端到端回归。不能从预测微基准推算整批加速比例。原版和升级版分别用新批次名运行，以各自结果为准。
+
+- [批跑升级工具](https://github.com/quickgk/PCRCalculator/actions/runs/50455506898/artifacts/17296681187) 的外层 ZIP SHA-256 为 `0e00a002bd991e8ffaef0da50f4b07ad42582f2be16600ea309eec95e5f44173`。
+- [标准服务端](https://github.com/quickgk/PCRCalculator/actions/runs/50455506898/artifacts/17295858741) 的外层 ZIP SHA-256 为 `15005e7277e18299980067551c32423ab4dcfb926a9c5ef53cc5215107e8f223`。
+- Actions 产物受仓库保留和清理策略限制。过期后可以用同一提交及上述步骤重新生成。
+
+| 阶段 | 独立提交 |
+| --- | --- |
+| 一 | [基线及测量](https://github.com/quickgk/PCRCalculator/commit/c31a16c6e42052126c1d6fd50206d5b725596b55) |
+| 二 | [有界缓存及合并](https://github.com/quickgk/PCRCalculator/commit/0dcad28ac321d7535d886d705348c519b4a20ccf) |
+| 三 | [预测和种群锁](https://github.com/quickgk/PCRCalculator/commit/363010c0aa1249fd6bba43ae2c76c61a9777c581) |
+| 四 | [回归工程](https://github.com/quickgk/PCRCalculator/commit/243e54834382087a0a13532957eb6086e555306a)、[离线批跑升级](https://github.com/quickgk/PCRCalculator/commit/0f738fb71c80a183953d9e4c26de5e4a6b14fb9c) |
