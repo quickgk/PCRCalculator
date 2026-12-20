@@ -683,6 +683,9 @@ namespace PCRCalculatorServer
                     {
                         lock (stateLock)
                         {
+#if AXIS_BATCH
+                            windowOne++;
+#endif
                             AddToCacheLocked(key, new CachedEval
                             {
                                 Fitness = null,
@@ -708,6 +711,9 @@ namespace PCRCalculatorServer
                 {
                     lock (stateLock)
                     {
+#if AXIS_BATCH
+                        screenOne++;
+#endif
                         double? screenedSortScore = config.StrictSwitches ? (double?)null : score0 * 0.5;
                         RecordEvaluationLocked(suffix, full, screenedSortScore, counts0, skills0, null, screenedOut: true);
                     }
@@ -736,6 +742,9 @@ namespace PCRCalculatorServer
                         {
                             lock (stateLock)
                             {
+#if AXIS_BATCH
+                                windowTwo++;
+#endif
                                 AddToCacheLocked(key, new CachedEval
                                 {
                                     Fitness = null,
@@ -761,6 +770,9 @@ namespace PCRCalculatorServer
                     {
                         lock (stateLock)
                         {
+#if AXIS_BATCH
+                            screenTwo++;
+#endif
                             double? screenedSortScore = config.StrictSwitches ? (double?)null : avg2 * 0.5;
                             RecordEvaluationLocked(suffix, full, screenedSortScore, counts2, skills2, null, screenedOut: true);
                         }
@@ -812,11 +824,21 @@ namespace PCRCalculatorServer
             }
 
             GuildSwitchCandidate verifiedSwitchCandidate = null;
+            bool shouldVerify = false;
+#if AXIS_BATCH
+            string initialGate = null;
+            int? initialLimit = null;
+#endif
             if (switchCandidate != null)
             {
-                bool shouldVerify;
                 lock (stateLock)
+                {
                     shouldVerify = CanImproveParetoLocked(switchCandidate);
+#if AXIS_BATCH
+                    initialLimit = baselineOperationRows;
+                    if (!shouldVerify) initialGate = RejectionLocked(switchCandidate);
+#endif
+                }
                 if (shouldVerify && await VerifySwitchCandidateAsync(switchCandidate, token).ConfigureAwait(false))
                     verifiedSwitchCandidate = switchCandidate;
                 token.ThrowIfCancellationRequested();
@@ -824,6 +846,9 @@ namespace PCRCalculatorServer
 
             lock (stateLock)
             {
+#if AXIS_BATCH
+                TraceSemanticLocked(switchCandidate, fitness, shouldVerify, verifiedSwitchCandidate != null, initialGate, initialLimit);
+#endif
                 AddToCacheLocked(key, new CachedEval
                 {
                     Fitness = fitness,
@@ -851,10 +876,21 @@ namespace PCRCalculatorServer
         {
             var runs = await ReplayStrictSwitchInputAsync(input, token).ConfigureAwait(false);
             var candidate = GuildSwitchCandidate.SolveProbe(seeds, runs);
-            if (candidate == null) return;
+            if (candidate == null)
+            {
+#if AXIS_BATCH
+                lock (stateLock) probeUnsolved++;
+#endif
+                return;
+            }
 
             if (!await VerifySwitchCandidateAsync(candidate, token).ConfigureAwait(false))
+            {
+#if AXIS_BATCH
+                lock (stateLock) TraceRejectedLocked(candidate, "replay", false);
+#endif
                 return;
+            }
 
             lock (stateLock)
             {
@@ -1135,7 +1171,13 @@ namespace PCRCalculatorServer
 
         private void TryRecordParetoSwitchLocked(GuildSwitchCandidate candidate, bool fromSemantic)
         {
-            if (!CanImproveParetoLocked(candidate)) return;
+            if (!CanImproveParetoLocked(candidate))
+            {
+#if AXIS_BATCH
+                TraceRejectedLocked(candidate, RejectionLocked(candidate), fromSemantic);
+#endif
+                return;
+            }
             var m = candidate.Metrics;
 
             var dto = new ServerSwitchCandidateDto
@@ -1151,9 +1193,15 @@ namespace PCRCalculatorServer
             };
             paretoFront[m.OperationRows] = dto;
 #if AXIS_BATCH
+            if (fromSemantic) semanticAccepted++;
+            else probeAccepted++;
             if (verified == null || dto.DamageSum > verified.DamageSum ||
                 (dto.DamageSum == verified.DamageSum && dto.OperationRows < verified.OperationRows))
+            {
                 verified = dto;
+                verifiedAt = (int)((evaluatedCount + genStep - 1) / genStep);
+                verifiedSource = fromSemantic ? "semantic" : "probe";
+            }
 #endif
 
             // Remove dominated higher-row entries.

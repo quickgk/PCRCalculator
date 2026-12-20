@@ -128,6 +128,7 @@ namespace PCRCalculatorServer
                     ["response_alloc"] = responseStart.Bytes(AxisMetrics.Response),
                     ["fixed_axes"] = fixedCompleted
                 };
+                AppendResearch(fields);
                 using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
                 using var writer = new StreamWriter(stream);
                 if (stream.Length == 0) writer.WriteLine(string.Join(",", fields.Keys));
