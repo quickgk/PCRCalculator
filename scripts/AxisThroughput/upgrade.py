@@ -84,7 +84,7 @@ fi
 ''' + marker)
         (out / 'run.sh').write_text(launcher, encoding='utf-8')
         shutil.copymode(src / 'run.sh', out / 'run.sh')
-        for name in ('benchmark.sh', 'benchmark.py', 'BENCHMARK.md'):
+        for name in ('benchmark.sh', 'benchmark.py', 'analyze.py', 'BENCHMARK.md'):
             shutil.copy2(KIT / name, out)
         if (src / 'README.md').is_file():
             shutil.copy2(src / 'README.md', out)

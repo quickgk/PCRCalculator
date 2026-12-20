@@ -1059,6 +1059,9 @@ namespace PCRCalculatorServer
 
             if (realFitness.HasValue && realFitness.Value > bestScore)
             {
+#if AXIS_BATCH
+                bestScoreAt = (int)((evaluatedCount + genStep - 1) / genStep);
+#endif
                 bestScore = realFitness.Value;
                 bestLanes = full.Select(l => new List<int>(l)).ToList();
                 lastCatastropheGen = generation;
@@ -1129,6 +1132,11 @@ namespace PCRCalculatorServer
             int injectBudget = Math.Min(genStep, Math.Max(8, popCap / 5));
             int queueAllowance = Math.Max(0, genStep * 2 - pendingSuffixQueue.Count);
             int injectCount = Math.Min(injectBudget, queueAllowance);
+#if AXIS_BATCH
+            restartCount++;
+            lastRestart = generation;
+            injected += injectCount;
+#endif
             for (int i = 0; i < injectCount; i++)
             {
                 Individual anchor = kept.Count > 0 && rng.NextDouble() < 0.45
@@ -1201,6 +1209,8 @@ namespace PCRCalculatorServer
                 verified = dto;
                 verifiedAt = (int)((evaluatedCount + genStep - 1) / genStep);
                 verifiedSource = fromSemantic ? "semantic" : "probe";
+                if (AxisMetrics.Enabled)
+                    verifiedEvents.Add($"{evaluatedCount}/{verifiedSource}/{lastRestart}");
             }
 #endif
 

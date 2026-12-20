@@ -16,6 +16,9 @@ namespace PCRCalculatorServer
         private decimal? rejectedMean;
         private int? rejectedRows, rejectedLimit, verifiedAt;
         private string rejectedReason, rejectedSource, verifiedSource;
+        private int? lastRestart, bestScoreAt;
+        private long restartCount, injected;
+        private readonly List<string> verifiedEvents = new();
         private double? semanticHigh;
         private int? highRows, highLimit;
         private string highGate;
@@ -79,6 +82,12 @@ namespace PCRCalculatorServer
             fields["rejected_limit"] = rejectedLimit;
             fields["rejected_reason"] = rejectedReason;
             fields["rejected_source"] = rejectedSource;
+            fields["best_score_at"] = bestScoreAt;
+            fields["restarts"] = restartCount;
+            fields["injected"] = injected;
+            fields["last_restart"] = lastRestart;
+            fields["verified_events"] = string.Join("|", verifiedEvents);
+            verifiedEvents.Clear();
             fields["verified_at"] = verifiedAt;
             fields["verified_source"] = verifiedSource;
         }

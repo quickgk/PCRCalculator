@@ -69,7 +69,7 @@ def main():
     shutil.copy2(ROOT / 'LICENSE', OUT)
     shutil.copy2(ROOT / 'docs/axis-throughput.md', OUT / 'README.md')
     shutil.copy2(ROOT / 'docs/axis-benchmark.md', OUT / 'BENCHMARK.md')
-    for name in ('upgrade.py', 'benchmark.py', 'benchmark.sh'):
+    for name in ('upgrade.py', 'analyze.py', 'benchmark.py', 'benchmark.sh'):
         shutil.copy2(Path(__file__).with_name(name), OUT)
 
 
