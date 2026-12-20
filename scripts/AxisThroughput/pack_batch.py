@@ -30,6 +30,10 @@ def adapt(server):
           'toUpdate.AddRange(CoroutineDataDictionary.Values);\n'
           '                foreach (var value in toUpdate)\n'
           '                    value.Update();')
+    game = server.parent / 'Assets/Scrips/Elements/Battle/MyGameCtrl.cs'
+    for kind in ('Talent', 'Team'):
+        patch(game, 'TeamEnhanceParameter.Expand' + kind + 'SkillLevels(',
+              'PCRCalculatorServer.AxisSkillCache.' + kind + '(')
     api = server / 'ApiController.cs'
     patch(api, 'readonly ThreadController controller = new();',
           'readonly ThreadController controller = new(AxisBatch.Workers);')

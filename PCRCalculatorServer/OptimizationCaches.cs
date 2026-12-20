@@ -54,10 +54,16 @@ namespace PCRCalculatorServer
         internal long Evictions => Interlocked.Read(ref evictions);
 
         private readonly bool requireWindows;
+        internal readonly int Capacity;
+#if AXIS_BATCH
+        private long lookups;
+        internal long Lookups => Interlocked.Read(ref lookups);
+#endif
 
         internal SeedSimulationCache(int capacity, bool requireWindows)
         {
             this.requireWindows = requireWindows;
+            Capacity = capacity;
             completed = new(capacity);
         }
 
@@ -69,7 +75,10 @@ namespace PCRCalculatorServer
             TaskCompletionSource<BattleSimulationResponse> owner;
             lock (gate)
             {
-                if (completed.TryGet(key, out var result))
+#if AXIS_BATCH
+                lookups++;
+#endif
+                if (Capacity > 0 && completed.TryGet(key, out var result))
                 {
                     Interlocked.Increment(ref hits);
                     return Task.FromResult(result);
@@ -108,8 +117,11 @@ namespace PCRCalculatorServer
                 lock (gate)
                 {
                     // Consumers treat responses as read-only and still validate common windows and proof.
-                    completed.TryAdd(key, result);
-                    Interlocked.Exchange(ref evictions, completed.Evictions);
+                    if (Capacity > 0)
+                    {
+                        completed.TryAdd(key, result);
+                        Interlocked.Exchange(ref evictions, completed.Evictions);
+                    }
                     pending.Remove(key);
                 }
                 owner.TrySetResult(result);

@@ -254,9 +254,17 @@ namespace PCRCalculatorServer
             seeds = request.Seeds != null && request.Seeds.Count > 0 ? request.Seeds.ToArray() : Array.Empty<int>();
             int exactCapacity = OptimizationFifo<string, CachedEval>.ReadCapacity("PCRCALC_EXACT_CACHE_ENTRIES", 32768, 262144);
             int seedCapacity = OptimizationFifo<string, CachedEval>.ReadCapacity("PCRCALC_SEED_CACHE_ENTRIES", 2048, 32768);
+#if AXIS_BATCH
+            bool joinOnly = Environment.GetEnvironmentVariable("PCRCALC_SEED_JOIN_ONLY") == "1";
+            if (joinOnly) seedCapacity = 0;
+#endif
             useSequenceCache = exactCapacity > 0 && (seeds.Length > 0 || template.Settings?.UseFixedRandomSeed == true);
             exactCache = new(exactCapacity);
+#if AXIS_BATCH
+            if (seeds.Length > 0 && (seedCapacity > 0 || joinOnly))
+#else
             if (seeds.Length > 0 && seedCapacity > 0)
+#endif
                 seedCache = new(seedCapacity, config.StrictSwitches);
             fixedPrefix = Enumerable.Range(0, 5)
                 .Select(i => request.FixedPrefix != null && i < request.FixedPrefix.Count && request.FixedPrefix[i] != null
@@ -437,6 +445,7 @@ namespace PCRCalculatorServer
                 var token = cts.Token;
 
 #if AXIS_BATCH
+                AxisSkillCache.BeginJob();
                 if (benchmark?.Mode == "fixed" || benchmark?.Mode == "replay")
                 {
                     await RunFixedAsync(token).ConfigureAwait(false);
@@ -483,6 +492,9 @@ namespace PCRCalculatorServer
             }
             finally
             {
+#if AXIS_BATCH
+                AxisSkillCache.EndJob();
+#endif
                 lock (stateLock)
                 {
                     // Completed jobs remain exportable, but no longer need simulation data.

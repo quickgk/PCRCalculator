@@ -109,8 +109,15 @@ namespace PCRCalculatorServer
                 (stopReason == "plateau" || stopReason == "cap");
         }
 
+        private readonly long skillHitsAtStart = AxisSkillCache.Hits;
+        private readonly long skillMissesAtStart = AxisSkillCache.Misses;
+
         private void AppendResearch(Dictionary<string, object> fields)
         {
+            fields["skill_hits"] = AxisSkillCache.Hits - skillHitsAtStart;
+            fields["skill_misses"] = AxisSkillCache.Misses - skillMissesAtStart;
+            fields["seed_capacity"] = seedCache?.Capacity;
+            fields["seed_lookups"] = seedCache?.Lookups ?? 0;
             fields["adaptive"] = Adaptive ? 1 : 0;
             fields["requested_eval"] = requestedLimit;
             fields["stop_reason"] = stopReason ?? "";
