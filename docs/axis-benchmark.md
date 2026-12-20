@@ -4,10 +4,11 @@
 
 ## 第四轮安装
 
-从 [Axis throughput validation](https://github.com/quickgk/PCRCalculator/actions/workflows/axis-throughput.yml) 选择优化分支第四轮验证成功的运行，下载 axis-batch-upgrade，放到主目录，命名为 axis-batch-upgrade-v4.zip。需要原批跑目录、Python 3.9 以上和 .NET 8。请先确认有足够空间复制 app、src、db 和 xlsx。原目录、历史结果和原始入口会保留。每次使用新目录、新批次名。
+登录 GitHub 下载 [第四轮 axis-batch-upgrade.zip](https://github.com/quickgk/PCRCalculator/actions/runs/50586529095/artifacts/17349787138)，放到主目录，命名为 axis-batch-upgrade-v4.zip。[验证运行](https://github.com/quickgk/PCRCalculator/actions/runs/50586529095) 对应提交 [5c7f8eaa](https://github.com/quickgk/PCRCalculator/commit/5c7f8eaaa7c93d5bd7539eb4f1ac253392a5c10e)，编译、并发与模型回归、跨任务缓存隔离、自适应边界、五种子回放、离线升级与 Linux 打包均通过。该产物受 GitHub 保留策略影响。需要原批跑目录、Python 3.9 以上和 .NET 8。请先确认有足够空间复制 app、src、db 和 xlsx。原目录、历史结果和原始入口会保留。每次使用新目录、新批次名。
 
 ```bash
 cd ~ &&
+echo '423fca90be5db8588af18372902c45ef90b2b57cb5a26a7f32d95428b717b34f  axis-batch-upgrade-v4.zip' | sha256sum -c - &&
 mkdir axis-kit-v4 && cd axis-kit-v4 &&
 unzip -n ../axis-batch-upgrade-v4.zip &&
 tar -xzf axis-batch-kit.tar.gz &&
@@ -38,7 +39,7 @@ bash benchmark.sh --files D32 --replay ~/axis-batch-v3/benchmarks/replay_v3 --th
 | --- | --- |
 | window_1、window_2、screen_1、screen_2 | 前一、二种子的窗口失败及伤害筛除次数 |
 | high_score、high_rows、high_limit、high_gate | 未走缓存的最高完整语义评分、候选行数、行数限制和首道判定。proof_ok 仍需进入前沿并由入口复核 |
-| semantic_*、probe_* | 分别统计语义候选和开关试探。no_input 无解，damage 伤害低，rows 行数超限，tie 同伤同排，frontier 未改善前沿，replay 证明失败，accepted 进入前沿 |
+| semantic_*、probe_* | 分别统计语义候选和开关试探。no_input 无解，damage 伤害低，rows 行数超限，tie 同伤同行数，frontier 未改善前沿，replay 证明失败，accepted 进入前沿 |
 | rejected_mean、rejected_rows、rejected_limit、rejected_reason、rejected_source | 最高被拒均伤及对应门槛、原因、来源。搜索评分、服务端前沿和最终工作簿是不同阶段 |
 | verified_events、verified_at、verified_source | 本次采样间新增的最优复核记录，以竖线分隔，每项为完成评估数/来源/上次种群重建代数。后两列为最近一次改善的代数和来源 |
 | restarts、injected、last_restart、best_score_at | 重建次数、注入总数、最近重建代数和搜索分数最高时的代数 |
