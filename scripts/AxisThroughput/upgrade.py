@@ -25,7 +25,34 @@ def runtime_references():
     return refs
 
 
-def compile_server(original, work):
+def adaptive_entry(entry, work):
+    # Only the temporary compiler inputs are changed. Keep the private source and
+    # its resume metadata intact. The resulting assembly has a distinct build ID.
+    edits = {
+        'Search.cs': [
+            ('{EvaluationLimit=', '{AdaptiveStop=true, EvaluationLimit='),
+            ('evaluated!=job.EvaluationLimit || status.Generation!=generations',
+             '!job.CompletedBudget(evaluated, status.Generation, generations)'),
+        ],
+        'Program.cs': [(',best,generations,result);', ',best,status.Generation,result);')],
+    }
+    if not set(edits).issubset(p.name for p in entry):
+        raise SystemExit('自适应模式需要完整的原版批跑入口。')
+    result = []
+    for path in entry:
+        if path.name in edits:
+            code = path.read_text(encoding='utf-8-sig')
+            for before, after in edits[path.name]:
+                if code.count(before) != 1:
+                    raise SystemExit('不支持的批跑入口版本，取消自适应升级。')
+                code = code.replace(before, after)
+            path = work / path.name
+            path.write_text(code, encoding='utf-8')
+        result.append(path)
+    return result
+
+
+def compile_server(original, work, adaptive=False):
     config = json.loads((KIT / 'build.json').read_text(encoding='utf-8'))
     print('OpenAI Codex 修改版，源码', config['source'], flush=True)
     refs = runtime_references()
@@ -33,6 +60,8 @@ def compile_server(original, work):
         if dll.name.lower() not in {SERVER.lower(), 'sqlite3.dll'}:
             refs.setdefault(dll.name, dll)
     entry = sorted((original / 'src').glob('*.cs'))
+    if adaptive:
+        entry = adaptive_entry(entry, work)
     sources = sorted((KIT / 'sources').rglob('*.cs'))
     if not entry or not sources:
         raise SystemExit('缺少原批跑入口 src/*.cs 或升级包内的服务端源码。')
@@ -54,6 +83,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('original', type=Path, help='原 axis-batch 目录')
     parser.add_argument('destination', type=Path, help='新的独立目录，必须尚不存在')
+    parser.add_argument('--adaptive', action='store_true', help='启用 7000/1000 自适应停止，最多 10000 代')
     args = parser.parse_args()
     src, dst = args.original.resolve(), args.destination.resolve()
     if dst.exists() or args.destination.is_symlink() or src in dst.parents or not dst.parent.is_dir():
@@ -66,7 +96,7 @@ def main():
         raise SystemExit('启动脚本与 axis-batch-1 不匹配。')
     with tempfile.TemporaryDirectory(dir=dst.parent, prefix='.axis-build-') as tmp:
         work = Path(tmp).resolve()
-        compile_server(src, work)
+        compile_server(src, work, args.adaptive)
         out = work / 'result'
         out.mkdir()
         for name in ('app', 'src', 'db', 'xlsx'):
@@ -97,7 +127,7 @@ fi
         if dst.exists() or dst.is_symlink():
             raise SystemExit('目标目录已存在，取消写入。')
         out.rename(dst)
-    print('已生成', dst)
+    print('已生成', dst, '自适应 7000/1000' if args.adaptive else '固定代数')
     print('原目录未修改。请先进入新目录，用新批次名验证。')
 
 

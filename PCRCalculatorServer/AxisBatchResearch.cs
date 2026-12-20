@@ -58,8 +58,62 @@ namespace PCRCalculatorServer
             highGate = gate;
         }
 
+        // Adaptive builds opt in at the private entry. Fixed builds and timed
+        // benchmarks keep their original claim limits and worker lifetime.
+        internal bool AdaptiveStop;
+        internal int MinimumGenerations = 7000, QuietGenerations = 1000;
+        private long epochLimit, requestedLimit;
+        private string stopReason;
+        private bool Adaptive => AdaptiveStop && benchmark == null && config.StrictSwitches &&
+            config.LightweightSwitches && seeds.Length == 5 && EvaluationLimit != long.MaxValue;
+
+        private void BeginEpochs()
+        {
+            requestedLimit = EvaluationLimit;
+            if (Adaptive)
+            {
+                EvaluationLimit = Math.Min(EvaluationLimit, 10000L * genStep);
+                epochLimit = Math.Min(EvaluationLimit, (long)MinimumGenerations * genStep);
+            }
+            else epochLimit = EvaluationLimit;
+        }
+
+        // All workers have drained, including pending probes. No claimed evaluation
+        // can be dropped and no status snapshot observes a fake generation count.
+        private bool ExtendSearch()
+        {
+            if (!Adaptive || cts.IsCancellationRequested || error != null || evaluatedCount != epochLimit)
+                return false;
+            if (epochLimit == EvaluationLimit)
+            {
+                stopReason = requestedLimit > EvaluationLimit ? "cap" : "limit";
+                return false;
+            }
+            long next = ((long)(verifiedAt ?? 0) + QuietGenerations) * genStep;
+            if (next <= epochLimit)
+            {
+                stopReason = "plateau";
+                return false;
+            }
+            claims = evaluatedCount;
+            epochLimit = Math.Min(EvaluationLimit, next);
+            return true;
+        }
+
+        internal bool CompletedBudget(long evaluated, int actual, int requested)
+        {
+            if (error != null || cts.IsCancellationRequested || evaluated != (long)actual * genStep)
+                return false;
+            if (evaluated == EvaluationLimit && actual == requested) return true;
+            return Adaptive && requestedLimit == (long)requested * genStep && evaluated == epochLimit &&
+                (stopReason == "plateau" || stopReason == "cap");
+        }
+
         private void AppendResearch(Dictionary<string, object> fields)
         {
+            fields["adaptive"] = Adaptive ? 1 : 0;
+            fields["requested_eval"] = requestedLimit;
+            fields["stop_reason"] = stopReason ?? "";
             fields["window_1"] = windowOne;
             fields["window_2"] = windowTwo;
             fields["screen_1"] = screenOne;

@@ -458,6 +458,11 @@ namespace PCRCalculatorServer
                     pendingSuffixQueue.Enqueue(seedSuffix);
                 }
 
+#if AXIS_BATCH
+                BeginEpochs();
+                do
+                {
+#endif
                 var workers = new Task[concurrency];
                 for (int w = 0; w < concurrency; w++)
                 {
@@ -465,6 +470,9 @@ namespace PCRCalculatorServer
                     workers[w] = Task.Run(() => WorkerLoop(workerId, token), token);
                 }
                 await Task.WhenAll(workers).ConfigureAwait(false);
+#if AXIS_BATCH
+                } while (ExtendSearch());
+#endif
             }
             catch (OperationCanceledException)
             {
@@ -510,7 +518,7 @@ namespace PCRCalculatorServer
                     }
 
 #if AXIS_BATCH
-                    if (Interlocked.Read(ref claims) >= EvaluationLimit || BudgetReached()) return;
+                    if (Interlocked.Read(ref claims) >= epochLimit || BudgetReached()) return;
 #endif
                     if (trajectory != null && workerId == 0 && evaluatedCount > genStep)
                     {
@@ -528,7 +536,7 @@ namespace PCRCalculatorServer
                     }
 
 #if AXIS_BATCH
-                    if (Interlocked.Increment(ref claims) > EvaluationLimit) return;
+                    if (Interlocked.Increment(ref claims) > epochLimit) return;
 #endif
                     if (!pendingSuffixQueue.TryDequeue(out var suffix))
                         suffix = ProposeNextSuffix();
