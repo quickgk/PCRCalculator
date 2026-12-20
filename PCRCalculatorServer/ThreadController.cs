@@ -143,6 +143,7 @@ public class ThreadController : IDisposable
                 MyGameCtrl.Instance.StartByServer(request);
 #if AXIS_BATCH
             using var battleTiming = PCRCalculatorServer.AxisMetrics.Battle.Measure();
+            using var frameTiming = PCRCalculatorServer.AxisFrameMetrics.Begin();
 #endif
 
             // MyGameCtrl.Instance.tempData.skipping = request.IsSkipping;

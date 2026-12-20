@@ -754,6 +754,9 @@ namespace Elements.Battle
 
 #if ENABLE_THREADING
         public bool[][] IsSkillReadyFrames;
+#if AXIS_BATCH
+        private int skillReadyFramesWritten;
+#endif
         internal Dictionary<int, int> _unitIdToSlot;
         public SkillReadyFrameHistory IsSkillReady { get; private set; }
         private const int MaxFrames = 5400;
@@ -872,6 +875,9 @@ namespace Elements.Battle
             if (battleFinished) return;
 #if ENABLE_THREADING
             var collectFrameDiagnostics = CollectUpdateFrameDiagnostics;
+#if AXIS_BATCH
+            collectFrameDiagnostics |= PCRCalculatorServer.AxisFrameMetrics.Sampling;
+#endif
             if (collectFrameDiagnostics)
             {
                 UpdateFrameDiagnosticsFrameCount++;
@@ -1138,6 +1144,9 @@ namespace Elements.Battle
                 var frame = BattleHeaderController.CurrentFrameCount;
                 if (frame < MaxFrames && IsSkillReadyFrames != null && _unitIdToSlot != null)
                 {
+#if AXIS_BATCH
+                    if (frame >= skillReadyFramesWritten) skillReadyFramesWritten = frame + 1;
+#endif
                     for (int i = 0; i < UnitList.Count && i < IsSkillReadyFrames[frame].Length; i++)
                     {
                         if (_unitIdToSlot.TryGetValue(UnitList[i].UnitId, out int slot) &&
@@ -4771,7 +4780,15 @@ namespace Elements.Battle
 #if ENABLE_THREADING
             if (IsSkillReadyFrames != null)
             {
+#if AXIS_BATCH
+                // Strict search normally writes no frame history. After a traced
+                // run clear the entire previously written prefix, including gaps.
+                int framesToClear = skillReadyFramesWritten;
+                skillReadyFramesWritten = 0;
+                for (int i = 0; i < framesToClear; i++)
+#else
                 for (int i = 0; i < IsSkillReadyFrames.Length; i++)
+#endif
                 {
                     Array.Clear(IsSkillReadyFrames[i], 0, IsSkillReadyFrames[i].Length);
                 }

@@ -68,6 +68,7 @@ namespace PCRCalculatorServer
         private readonly AxisMetrics.Point battleStart = new(AxisMetrics.Battle);
         private readonly AxisMetrics.Point responseStart = new(AxisMetrics.Response);
         private ServerSwitchCandidateDto verified;
+        private readonly AxisFrameMetrics.Snapshot frameStart = new();
         private bool csvFailed;
         private int fixedCompleted;
 
@@ -129,6 +130,7 @@ namespace PCRCalculatorServer
                     ["fixed_axes"] = fixedCompleted
                 };
                 AppendResearch(fields);
+                frameStart.Append(fields);
                 using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
                 using var writer = new StreamWriter(stream);
                 if (stream.Length == 0) writer.WriteLine(string.Join(",", fields.Keys));

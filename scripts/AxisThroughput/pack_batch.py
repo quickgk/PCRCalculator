@@ -19,6 +19,17 @@ def patch(path, old, new):
 def adapt(server):
     # Keep the entry contract of axis-batch-1's src/rebuild.py. The private .cs
     # entry files are supplied on the destination machine and never enter CI.
+    # Preserve the per-frame snapshot: a coroutine can add/remove buckets while
+    # it runs. List.AddRange copies the value collection in dictionary order.
+    coroutines = server.parent / 'Assets/Scrips/Elements/CoroutineData.cs'
+    patch(coroutines,
+          'foreach (var value in CoroutineDataDictionary.Values)\n'
+          '                    toUpdate.Add(value);\n'
+          '                foreach (var value in toUpdate)\n'
+          '                    value.Update();',
+          'toUpdate.AddRange(CoroutineDataDictionary.Values);\n'
+          '                foreach (var value in toUpdate)\n'
+          '                    value.Update();')
     api = server / 'ApiController.cs'
     patch(api, 'readonly ThreadController controller = new();',
           'readonly ThreadController controller = new(AxisBatch.Workers);')
