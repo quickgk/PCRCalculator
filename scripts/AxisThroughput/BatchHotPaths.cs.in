@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Elements;
 using Elements.Battle;
+using PCRCalculatorServer;
 
 internal static class BatchHotPaths
 {
@@ -81,8 +82,40 @@ internal static class BatchHotPaths
         Console.WriteLine("PASS skill target reuse, order, source isolation and empty targets on both sides");
     }
 
+    private static void CheckExpansionCache()
+    {
+        var cache = new AxisSkillCache.Entry<int>();
+        var nodes = new Dictionary<int, int> { [1] = 11 };
+        var input = new Dictionary<int, int> { [1] = 10, [2] = 20 };
+        int calls = 0;
+        Dictionary<int, int> Expand(Dictionary<int, int> levels, Dictionary<int, int> db)
+        {
+            calls++;
+            return new Dictionary<int, int> { [1] = levels[1] + db[1] };
+        }
+
+        AxisSkillCache.BeginJob();
+        cache.Expand(input, nodes, Expand)[1] = -1;
+        var reverse = new Dictionary<int, int> { [2] = 20, [1] = 10 };
+        if (cache.Expand(reverse, nodes, Expand)[1] != 21 || calls != 1)
+            throw new Exception("Result copy or input order");
+        input[1]++;
+        if (cache.Expand(input, nodes, Expand)[1] != 22 || calls != 2)
+            throw new Exception("Input mutation");
+        nodes = new Dictionary<int, int>(nodes);
+        cache.Expand(input, nodes, Expand);
+        AxisSkillCache.EndJob();
+        cache.Expand(input, nodes, Expand);
+        AxisSkillCache.BeginJob();
+        cache.Expand(input, nodes, Expand);
+        AxisSkillCache.EndJob();
+        if (calls != 5) throw new Exception("Database or job identity");
+        Console.WriteLine("PASS expansion isolation, changed inputs, database and job boundaries");
+    }
+
     internal static void Check()
     {
+        CheckExpansionCache();
         CheckLevels();
         CheckTargetSnapshot();
         var old = BeforeBatch.Exercise.Trace();

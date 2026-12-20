@@ -2,7 +2,54 @@
 
 本工具供 axis-batch-1 及其升级版使用。OpenAI Codex 受 quickgk 委托修改，遵循仓库 LICENSE。普通运行仍使用 run.sh。短测不会导出用于正式使用的优化工作簿，不能用它接续生产批次。
 
-## 升级到第三轮
+## 第四轮安装
+
+从 [Axis throughput validation](https://github.com/quickgk/PCRCalculator/actions/workflows/axis-throughput.yml) 选择优化分支第四轮验证成功的运行，下载 axis-batch-upgrade，放到主目录，命名为 axis-batch-upgrade-v4.zip。需要原批跑目录、Python 3.9 以上和 .NET 8。请先确认有足够空间复制 app、src、db 和 xlsx。原目录、历史结果和原始入口会保留。每次使用新目录、新批次名。
+
+```bash
+cd ~ &&
+mkdir axis-kit-v4 && cd axis-kit-v4 &&
+unzip -n ../axis-batch-upgrade-v4.zip &&
+tar -xzf axis-batch-kit.tar.gz &&
+python3 axis-batch-kit/upgrade.py ../axis-batch-v3 ../axis-batch-v4
+```
+
+默认按指定代数执行。希望测试自适应模式时，在上面最后一行的 upgrade.py 后加 `--adaptive`，目标目录另取名 axis-batch-v4-adaptive。只在编译临时目录调整原版入口的完成检查和导出代数。正式运行的请求上限、实际完成代数分别记录。不能识别的入口将中止升级。原版 rebuild.py 不会重现这些改动。
+
+### 先用旧数据，不启动模拟
+
+```bash
+cd ~/axis-batch-v4
+python3 analyze.py ~/axis-batch-v3/results/run_v3_01
+```
+
+工具要求同批次的完整 summary.csv 和 performance.csv，按顺序校验模拟数、代数、评估数及最终均伤和行数。一旦检测到不一致就停止。旧版每百代采样只能看到改善所在的区间。无固定在 6700 代触发的策略。常规语义搜索的随机数、并发完成顺序、第一战斗种子驱动的开关轨迹和停滞 15 代后的种群重建都可能影响出现时间。离线回测按已有采样点估算，不保证新搜索的最终收益。
+
+### 短测与统计
+
+```bash
+cd ~/axis-batch-v4
+bash benchmark.sh --files D32 --replay ~/axis-batch-v3/benchmarks/replay_v3 --threads 16 --name replay_v4
+```
+
+只有固定回放一致才继续评估吞吐。正式运行可在 bash run.sh 前加 `PCRCALC_AXIS_METRICS=1`。短测忽略自适应设置。自适应仅用于五种子无目押轻量化批跑，最少跑到第 7000 代或指定上限，之后连续 1000 代没有更高复核伤害或同伤更少操作行就停止，最多 10000 代。每个判断点等待在途任务结束。达到上限前还可能出现新的突破，重视完整搜索时请保留固定版。
+
+| performance.csv 字段 | 含义 |
+| --- | --- |
+| window_1、window_2、screen_1、screen_2 | 前一、二种子的窗口失败及伤害筛除次数 |
+| high_score、high_rows、high_limit、high_gate | 未走缓存的最高完整语义评分、候选行数、行数限制和首道判定。proof_ok 仍需进入前沿并由入口复核 |
+| semantic_*、probe_* | 分别统计语义候选和开关试探。no_input 无解，damage 伤害低，rows 行数超限，tie 同伤同排，frontier 未改善前沿，replay 证明失败，accepted 进入前沿 |
+| rejected_mean、rejected_rows、rejected_limit、rejected_reason、rejected_source | 最高被拒均伤及对应门槛、原因、来源。搜索评分、服务端前沿和最终工作簿是不同阶段 |
+| verified_events、verified_at、verified_source | 本次采样间新增的最优复核记录，以竖线分隔，每项为完成评估数/来源/上次种群重建代数。后两列为最近一次改善的代数和来源 |
+| restarts、injected、last_restart、best_score_at | 重建次数、注入总数、最近重建代数和搜索分数最高时的代数 |
+| adaptive、requested_eval、stop_reason | 是否开启、请求次数和停止原因。plateau 为停滞，cap 为自适应硬上限，limit 为达到请求上限 |
+| sampled_sim、sampled_frames、frame_*_ms | 抽样场次、帧数及各阶段累计时间。多线程计时可叠加，不能直接除以任务墙钟时间 |
+| seed_capacity、seed_lookups、seed、joined | 已完成种子缓存容量、查询总数、直接命中和并发合并次数 |
+| skill_hits、skill_misses | 技能树复用次数和重新展开次数，空输入直接跳过 |
+
+通常无需调整。可用 `PCRCALC_AXIS_FRAME_EVERY=0` 关闭逐帧抽样，默认开启统计时每 64 场采 1 场。用 `PCRCALC_AXIS_SKILL_CACHE=0` 比较技能树复用关闭的情况。该缓存只在同一任务、同一工作线程、固定只读数据库和相同等级下生效，返回独立字典。种子缓存默认 2048 条，`PCRCALC_SEED_JOIN_ONLY=1` 仅合并并发中的相同请求，后续重复请求会重新模拟。每次对照只改一项。
+
+## 历史版本　升级到第三轮
 
 请登录 GitHub 下载 [axis-batch-upgrade.zip](https://github.com/quickgk/PCRCalculator/actions/runs/50468873617/artifacts/17302480835) 并放到服务器主目录。外层 ZIP 的 SHA-256 为 `726d682f232bcabd3bba4ee33095402137d7fc6ac13d2e78ad38b455e8e0f367`。需要 Python 3.9 以上、.NET 8 和原有依赖，不必另装 SDK。请在旧批次结束后操作，确认空间足够复制 app、src、db 和 xlsx。仅使用自己可信的批跑目录和私有入口 src/*.cs。文件名相同的旧版升级包不能代替本轮产物。
 

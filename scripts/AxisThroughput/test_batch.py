@@ -31,11 +31,13 @@ internal static class AxisBatch
         bool bench = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PCRCALC_BENCH_DIR"));
         if (bench && Directory.GetFiles("xlsx", "*.xlsx").Length != 1)
             throw new Exception("Unselected input in benchmark");
-        if (!bench) BatchHotPaths.Check();
+        bool adaptive = !bench && args.Length > 0 && args[0] == "quiet";
+        if (!bench && !adaptive) BatchHotPaths.Check();
         var job = new ServerOptimizationJob(new ServerOptimizationStartRequest
         {
             Template = new BattleSimulationRequest(), Seeds = new() { 17, 23, 31, 41, 53 },
-            StrictSwitches = true,
+            StrictSwitches = true, LightweightSwitches = adaptive,
+            BaselineDamageSum = 211, BaselineOperationRows = 1,
             AllowedValues = Enumerable.Range(0, 5).Select(_ => new List<int> { 0 }).ToList(),
             PopulationMin = 50, MaxConcurrency = Workers
         }, (req, _) => Task.FromResult(new BattleSimulationResponse
@@ -50,10 +52,26 @@ internal static class AxisBatch
             }
         }));
         job.EvaluationLimit = bench ? long.Parse(args[0]) * 50 : 100;
+        if (adaptive)
+        {
+            job.AdaptiveStop = true;
+            job.MinimumGenerations = 2;
+            job.QuietGenerations = 3;
+            job.EvaluationLimit = 300;
+        }
         job.Start();
         while (job.IsRunning) await Task.Delay(10);
         var state = job.Snapshot(false);
         if (bench) return;
+        if (adaptive)
+        {
+            if (state.Error != null || state.Generation != 3 || state.EvaluatedCount != 150 ||
+                !job.CompletedBudget(state.EvaluatedCount, state.Generation, 6) ||
+                job.CompletedBudget(149, 3, 6) || job.CompletedBudget(150, 3, 7))
+                throw new Exception("Adaptive worker drain: " + state.Error);
+            Console.WriteLine("PASS separate epochs and exact adaptive budget");
+            return;
+        }
         if (state.Error != null || state.EvaluatedCount != 100 || state.Generation != 2 ||
             state.CacheHits == 0 || state.BestScore != 42 || job.ExportPopulation().Count == 0)
             throw new Exception("Batch evaluation limit: " + state.Error);
@@ -117,6 +135,14 @@ def main():
         if [(r['kind'], r['eval']) for r in rows] != [('interval', '50'), ('interval', '100'), ('final', '100')]:
             raise RuntimeError('Production CSV boundaries')
         before = prod.read_bytes()
+        subprocess.run(['bash', 'run.sh', 'quiet', '3', 'adaptive'], cwd=dst, check=True, timeout=60,
+                       env=dict(os.environ, PCRCALC_AXIS_METRICS='1', PCRCALC_SEED_JOIN_ONLY='1'))
+        with (dst / 'results/adaptive/performance.csv').open() as fp:
+            last = list(csv.DictReader(fp))[-1]
+        if (last['stop_reason'] != 'plateau' or last['seed_capacity'] != '0'
+                or int(last['seed_lookups']) < 1 or int(last['semantic_damage']) < 1
+                or last['high_gate'] != 'damage' or last['verified_mean']):
+            raise RuntimeError('Adaptive diagnostics or rejection classification: ' + str(last))
 
         def run(name, *args, success=True, **env):
             result = subprocess.run(['bash', 'benchmark.sh', '--threads', '1', '--name', name, *args],
