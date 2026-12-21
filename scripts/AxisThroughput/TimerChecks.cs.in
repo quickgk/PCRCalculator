@@ -1,0 +1,90 @@
+// Added only to the synthetic fast-coroutine entry in test_batch.py.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using Elements.Battle;
+
+namespace Elements
+{
+    public partial class UnitCtrl
+    {
+        private int timerStarts, timerStops;
+
+        private IEnumerator TimerFixture(BuffDebuffCoroutineDataSet data, float limit, bool baseline)
+        {
+            timerStarts++;
+            if (data.Coroutine.MoveNext()) throw new Exception("Reentrant start advanced");
+            if (baseline)
+            {
+                // Preserve the order, precision and comparison of the original waiting loop.
+                float elapsed = 0f;
+                while (data.Enable)
+                {
+                    if (!isStopBuffDebuffEffectTimer && FlagDeltaTimeForPause)
+                    {
+                        if ((elapsed += BattleManager.DeltaTime_60fps) > limit) break;
+                    }
+                    if ((buffDebuffFlag[1] & 1) != 0) break;
+                    yield return null;
+                }
+            }
+            else if (data.BeginTimer(this, 1, limit))
+            {
+                yield return null;
+            }
+            timerStops++;
+            if (data.Coroutine.MoveNext()) throw new Exception("Reentrant stop advanced");
+        }
+
+        internal static void CheckAxisTimers()
+        {
+            var unit = (UnitCtrl)RuntimeHelpers.GetUninitializedObject(typeof(UnitCtrl));
+            unit.staticBattleManager = (BattleManager)RuntimeHelpers.GetUninitializedObject(typeof(BattleManager));
+            unit.buffDebuffFlag = new List<short> { -1, 0 };
+            var random = new Random(666);
+            int cases = 0;
+            float dt = BattleManager.DeltaTime_60fps;
+            foreach (float limit in new[] { -1f, 0f, MathF.BitDecrement(dt), dt, MathF.BitIncrement(dt),
+                                            2 * dt, 0.1f, 0.5f, 1f, 6f, 90f })
+            for (int mode = 0; mode < 8; mode++)
+            for (int run = 0; run < 128; run++)
+            {
+                var original = new BuffDebuffCoroutineDataSet { Enable = true };
+                var candidate = new BuffDebuffCoroutineDataSet { Enable = true };
+                original.Coroutine = unit.TimerFixture(original, limit, true);
+                candidate.Bind(unit.TimerFixture(candidate, limit, false));
+                int eventFrame = run == 0 ? 0 : random.Next(1, 120);
+                unit.timerStarts = unit.timerStops = 0;
+                unit.buffDebuffFlag[1] = 0;
+                for (int i = 0; i < 20000; i++)
+                {
+                    int f = mode == 0 ? 0 : random.Next(16);
+                    unit.m_bPause = (f & 1) != 0;
+                    unit.PlayingNoCutinMotion = (f & 2) != 0;
+                    unit.staticBattleManager.IsPausingEffectSkippedInThisFrame = (f & 4) != 0;
+                    unit.isStopBuffDebuffEffectTimer = (f & 8) != 0;
+                    if (i == eventFrame)
+                    {
+                        if (mode == 4) unit.isStopBuffDebuffEffectTimer = true;
+                        if ((mode & 1) != 0 || mode == 4) unit.buffDebuffFlag[1] = 1;
+                        if ((mode & 2) != 0) original.Enable = candidate.Enable = false;
+                    }
+                    bool more = original.Coroutine.MoveNext();
+                    if (candidate.Coroutine.MoveNext() != more || candidate.Current != null ||
+                        unit.timerStarts != 2 || unit.timerStops != (more ? 0 : 2))
+                        throw new Exception($"Timer mismatch limit={limit} mode={mode} step={i}");
+                    if (!more)
+                    {
+                        if (original.Coroutine.MoveNext() || candidate.MoveNext() || unit.timerStops != 2)
+                            throw new Exception("Completed timer resumed");
+                        break;
+                    }
+                }
+                if (unit.timerStops != 2) throw new Exception("Timer did not stop");
+                cases++;
+            }
+            Console.WriteLine($"PASS {cases} timer cases");
+        }
+    }
+}

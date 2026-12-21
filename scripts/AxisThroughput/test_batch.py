@@ -1,6 +1,7 @@
 """Test the packaged compiler against an isolated stand-in for the user's private entry point."""
 from pathlib import Path
 import csv
+import json
 import os
 import time
 import shutil
@@ -118,10 +119,10 @@ def main():
             if f.is_file() and f.name.endswith(('.dll', '.deps.json', '.runtimeconfig.json')):
                 shutil.copy2(f, src / 'app' / f.name)
         original = src / 'app/PCRCalculatorServer.dll'
-        before = original.read_bytes()
+        original_bytes = original.read_bytes()
         cmd = [sys.executable, str(KIT / 'upgrade.py'), str(src), str(dst)]
         subprocess.run(cmd, check=True)
-        if subprocess.run(cmd).returncode == 0 or original.read_bytes() != before or (dst / 'results').exists():
+        if subprocess.run(cmd).returncode == 0 or original.read_bytes() != original_bytes or (dst / 'results').exists():
             raise RuntimeError("Original or results isolation failed")
         completed = subprocess.run(['bash', 'run.sh'], cwd=dst, env=dict(os.environ, PCRCALC_AXIS_METRICS='1', PCRCALC_AXIS_INTERVAL='1'),
                                    timeout=60, stderr=subprocess.PIPE, text=True)
@@ -188,6 +189,29 @@ def main():
         replay = run('replay', '--files', 'D32', '--replay', 'benchmarks/fixed')
         if fixed[0]['sim'] != '80' or replay[0]['trace_equal'] != 'True':
             raise RuntimeError('Replay did not validate all samples')
+        # Compile a second copy from the same synthetic input. The fixture uses
+        # the fast-only Bind/BeginTimer methods, so a silent fallback cannot pass.
+        fast = base / 'fast batch'
+        shutil.copyfile(Path(__file__).with_name('TimerChecks.cs.in'), src / 'src/TimerChecks.cs')
+        (src / 'src/Program.cs').write_text(ENTRY.replace(
+            'BatchHotPaths.Check();', '{ BatchHotPaths.Check(); Elements.UnitCtrl.CheckAxisTimers(); }'))
+        subprocess.run([*cmd[:-1], str(fast), '--fast-coroutines'], check=True)
+        for path, expected in ((dst, False), (fast, True)):
+            metadata = json.loads((path / 'axis-build.json').read_text())
+            if metadata['fast_coroutines'] is not expected or metadata['adaptive']:
+                raise RuntimeError('Incorrect build options')
+        checked = subprocess.run(['bash', 'run.sh'], cwd=fast, timeout=60, check=True,
+                                 capture_output=True, text=True)
+        if 'PASS 11264 timer cases' not in checked.stdout or original.read_bytes() != original_bytes:
+            raise RuntimeError('Timer fixture or original isolation failed')
+        print('PASS 11264 timer cases, fast build selected, default unchanged')
+        subprocess.run(['bash', 'benchmark.sh', '--threads', '1', '--name', 'cross',
+                        '--files', 'D32', '--replay', str(dst / 'benchmarks/fixed')],
+                       cwd=fast, check=True, timeout=35)
+        with (fast / 'benchmarks/cross/summary.csv').open(encoding='utf-8-sig') as fp:
+            cross = list(csv.DictReader(fp))
+        if len(cross) != 1 or cross[0]['trace_equal'] != 'True' or cross[0]['sim'] != '80':
+            raise RuntimeError('Cross-build replay failed')
         (dst / 'benchmarks/fixed/D32/axes.json').write_text('[]')
         run('invalid_trace', '--files', 'D32', '--replay', 'benchmarks/fixed', success=False)
         start = time.monotonic()
