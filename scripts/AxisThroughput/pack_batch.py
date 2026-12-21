@@ -4,6 +4,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from upgrade import COROUTINE_PATHS
+
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / 'PCRCalculatorServer'
 OUT = ROOT / 'Builds/axis-batch-kit'
@@ -49,6 +51,22 @@ def adapt(server):
         }''')
 
 
+def prepare_coroutines(kit):
+    # Apply the reviewed diff to offline copies only. Linux targets need no Git.
+    dest = kit / 'fast-coroutines'
+    for rel in COROUTINE_PATHS:
+        original = kit / 'sources' / rel
+        copy = dest / rel
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(original.read_text(encoding='utf-8-sig').encode('utf-8'))
+    patch_file = Path(__file__).with_name('fast-coroutines.patch').resolve()
+    subprocess.run(['git', 'apply', '--no-index', '--whitespace=error', str(patch_file)],
+                   cwd=dest, check=True)
+    for rel in COROUTINE_PATHS:
+        if (kit / 'sources' / rel).read_text(encoding='utf-8-sig') == (dest / rel).read_text(encoding='utf-8'):
+            raise ValueError(f'Missing coroutine change in {rel}')
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=False)
     sdk_line = next(line for line in reversed(subprocess.check_output(
@@ -77,6 +95,7 @@ def main():
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
     adapt(OUT / 'sources/PCRCalculatorServer')
+    prepare_coroutines(OUT)
     rev = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     (OUT / 'build.json').write_text(json.dumps(dict(
         source=f'https://github.com/quickgk/PCRCalculator/tree/{rev}',

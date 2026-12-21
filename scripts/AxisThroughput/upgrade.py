@@ -10,6 +10,8 @@ import tempfile
 
 KIT = Path(__file__).resolve().parent
 SERVER = 'PCRCalculatorServer.dll'
+COROUTINE_PATHS = tuple(Path('Assets/Scrips/Elements') / name for name in (
+    'ActionParameter.cs', 'CoroutineDataBase.cs', 'UnitActionController.cs', 'UnitCtrl.cs'))
 
 
 def runtime_references():
@@ -52,7 +54,7 @@ def adaptive_entry(entry, work):
     return result
 
 
-def compile_server(original, work, adaptive=False):
+def compile_server(original, work, adaptive=False, fast_coroutines=False):
     config = json.loads((KIT / 'build.json').read_text(encoding='utf-8'))
     print('OpenAI Codex 修改版，源码', config['source'], flush=True)
     refs = runtime_references()
@@ -63,6 +65,11 @@ def compile_server(original, work, adaptive=False):
     if adaptive:
         entry = adaptive_entry(entry, work)
     sources = sorted((KIT / 'sources').rglob('*.cs'))
+    if fast_coroutines:
+        replacements = {KIT / 'sources' / rel: KIT / 'fast-coroutines' / rel for rel in COROUTINE_PATHS}
+        if any(src not in sources or not dst.is_file() for src, dst in replacements.items()):
+            raise SystemExit('协程候选源码不完整，取消升级。')
+        sources = [replacements.get(path, path) for path in sources]
     if not entry or not sources:
         raise SystemExit('缺少原批跑入口 src/*.cs 或升级包内的服务端源码。')
     args = ['-target:exe', '-main:AxisBatch', '-optimize+', '-unsafe+', '-langversion:12',
@@ -84,6 +91,8 @@ def main():
     parser.add_argument('original', type=Path, help='原 axis-batch 目录')
     parser.add_argument('destination', type=Path, help='新的独立目录，必须尚不存在')
     parser.add_argument('--adaptive', action='store_true', help='启用 7000/1000 自适应停止，最多 10000 代')
+    parser.add_argument('--fast-coroutines', action='store_true',
+                        help='使用经回放验证的实验性 Buff 计时和延迟技能优化，默认关闭')
     args = parser.parse_args()
     src, dst = args.original.resolve(), args.destination.resolve()
     if dst.exists() or args.destination.is_symlink() or src in dst.parents or not dst.parent.is_dir():
@@ -96,7 +105,7 @@ def main():
         raise SystemExit('启动脚本与 axis-batch-1 不匹配。')
     with tempfile.TemporaryDirectory(dir=dst.parent, prefix='.axis-build-') as tmp:
         work = Path(tmp).resolve()
-        compile_server(src, work, args.adaptive)
+        compile_server(src, work, args.adaptive, args.fast_coroutines)
         out = work / 'result'
         out.mkdir()
         for name in ('app', 'src', 'db', 'xlsx'):
@@ -120,7 +129,9 @@ fi
             shutil.copy2(src / 'README.md', out)
         shutil.copy2(KIT / 'LICENSE', out)
         shutil.copy2(KIT / 'README.md', out / 'UPGRADE.md')
-        shutil.copy2(KIT / 'build.json', out / 'axis-build.json')
+        metadata = json.loads((KIT / 'build.json').read_text(encoding='utf-8'))
+        metadata.update(fast_coroutines=args.fast_coroutines, adaptive=args.adaptive)
+        (out / 'axis-build.json').write_text(json.dumps(metadata) + '\n', encoding='utf-8')
         (work / SERVER).replace(out / 'app' / SERVER)
         # Do not retain the previous build's debug symbols or any prior result directory.
         (out / 'app/PCRCalculatorServer.pdb').unlink(missing_ok=True)
@@ -128,6 +139,7 @@ fi
             raise SystemExit('目标目录已存在，取消写入。')
         out.rename(dst)
     print('已生成', dst, '自适应 7000/1000' if args.adaptive else '固定代数')
+    print('协程优化', '已启用' if args.fast_coroutines else '关闭')
     print('原目录未修改。请先进入新目录，用新批次名验证。')
 
 

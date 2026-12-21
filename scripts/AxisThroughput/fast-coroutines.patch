@@ -1,0 +1,172 @@
+--- a/Assets/Scrips/Elements/UnitCtrl.cs
++++ b/Assets/Scrips/Elements/UnitCtrl.cs
+@@ -32,10 +32,54 @@
+ {
+     public partial class UnitCtrl : FixedTransformMonoBehavior, ISingletonField
+     {
+-        public class BuffDebuffCoroutineDataSet // TypeDefIndex: 2261
++        public sealed class BuffDebuffCoroutineDataSet : IEnumerator, IDisposable // TypeDefIndex: 2261
+         {
+             // Properties
+             public IEnumerator Coroutine { get; set; }
++            private IEnumerator core;
++            private UnitCtrl target;
++            private int index;
++            private float elapsed, limit;
++            private bool waiting;
++
++            internal void Bind(IEnumerator iterator)
++            {
++                core = iterator;
++                Coroutine = this;
++            }
++
++            internal bool BeginTimer(UnitCtrl target, int index, float limit)
++            {
++                this.target = target;
++                this.index = index;
++                this.limit = limit;
++                elapsed = 0f;
++                return waiting = Advance();
++            }
++
++            [MethodImpl(MethodImplOptions.AggressiveInlining)]
++            private bool Advance()
++            {
++                if (!Enable) return false;
++                if (!target.isStopBuffDebuffEffectTimer && target.FlagDeltaTimeForPause)
++                {
++                    if ((elapsed += BattleManager.DeltaTime_60fps) > limit) return false;
++                }
++                return (target.buffDebuffFlag[index] & 1) == 0;
++            }
++
++            [MethodImpl(MethodImplOptions.AggressiveInlining)]
++            public bool MoveNext()
++            {
++                if (waiting && Advance()) return true;
++                waiting = false;
++                return core.MoveNext();
++            }
++
++            public object Current => core.Current;
++            public void Reset() => core.Reset();
++            public void Dispose() => (core as IDisposable)?.Dispose();
++
+             public bool Enable { get; set; }
+             public int EnvironmentId { get; set; }
+         }
+@@ -7986,7 +8030,7 @@
+             buffDebuffFlag.Add((short) ((_isBuff ? 2 : 0) | (_despelable ? 4 : 0) | (_additional ? 8 : 0) | (dispelled ? 1 : 0) | (int)_kind << 4));
+             _cr.Enable = true;
+             _cr.EnvironmentId = _environmentId;
+-            _cr.Coroutine = UpdateBuffParam(
++            _cr.Bind(UpdateBuffParam(
+                 _kind,
+                 _value,
+                 _time,
+@@ -8001,7 +8045,7 @@
+                 _actionId,
+                 describe,
+                 _triggerCall,
+-                _cr);
++                _cr));
+ 
+             buffDebuffCoroutineList.Add(_cr);
+ 
+@@ -8159,30 +8203,8 @@
+             }
+             EnableBuffParam(_kind, _value, true, _source, _isBuff, _additional, _isShowIcon, _maxTime, _triggerCall: _triggerCall, _skillId: _skillId, _actionId: _actionId, _describe: _describe);
+             MyGameCtrl.Instance.BattleStats.RecordBuffDebuffStart(eventToken, this, _source, _kind, _isBuff, (long)_value.Values.Sum(v => v), _skillId, _actionId, _describe);
+-            float time = 0.0f;
+-            var buffId = getBuffDebuffParamValue(_kind, _isBuff, _additional);
+-            while (true)
+-            {
+-                if (!_coroutineDataSet.Enable)
+-                    break;
+-
+-                if (!isStopBuffDebuffEffectTimer && FlagDeltaTimeForPause)
+-                {
+-                    if ((time += BattleManager.DeltaTime_60fps) > _maxTime)
+-                        break;
+-                }
+-                /*
+-                if (time > 1f)
+-                {
+-                    buffDebuffSkilIds.Remove(_skillId);
+-                }*/
+-                /* bool flag = (_isBuff ? (_buffDebuffId <= clearedBuffIndex) : (_buffDebuffId <= clearedDebuffIndex));
+-                flag2 = _despelable && flag;
+-                if (time >= _maxTime || IdleOnly || (long)Hp <= 0 || flag2)*/
+-                if ((buffDebuffFlag[_buffDebuffId] & 1) != 0)
+-                    break;
++            if (_coroutineDataSet.BeginTimer(this, _buffDebuffId, _maxTime))
+                 yield return null;
+-            }
+             /*
+             // buffDebuffSkilIds.Remove(_skillId);
+             if (_bonusId != 0 && (long)Hp > 0)
+--- a/Assets/Scrips/Elements/CoroutineDataBase.cs
++++ b/Assets/Scrips/Elements/CoroutineDataBase.cs
+@@ -49,7 +49,8 @@
+         return;
+       for (int index = CoroutineList.Count - 1; index >= 0; --index)
+       {
+-        if (!CoroutineList[index].MoveNext())
++        var next = CoroutineList[index];
++        if (!(next is UnitCtrl.BuffDebuffCoroutineDataSet buff ? buff.MoveNext() : next.MoveNext()))
+         {
+           CoroutineList[index] = null;
+           CoroutineList.RemoveAt(index);
+--- a/Assets/Scrips/Elements/UnitActionController.cs
++++ b/Assets/Scrips/Elements/UnitActionController.cs
+@@ -1624,14 +1624,15 @@
+                         _action.AppendTargetNum(_target.Owner, _num);
+                 }
+             float time = _first ? _starttime + _skill.CutInSkipTime : _starttime;
+-            long[] ids = new long[_action.ExecTime.Length];
++            int slotCount = _action.ExecTime.Length;
+             for (int i = 0; i < _action.ExecTime.Length; ++i)
+             {
+-                ids[i] = 0L;
++                if (i >= slotCount) throw new IndexOutOfRangeException();
++                long offset = 0L;
+                 long int64 = Convert.ToInt64(_action.ActionId);
+-                while (battleManager.activeActionIds.Contains(int64 * 100L + ids[i]))
+-                    ++ids[i];
+-                long actionIndivisualId = int64 * 100L + ids[i];
++                while (battleManager.activeActionIds.Contains(int64 * 100L + offset))
++                    ++offset;
++                long actionIndivisualId = int64 * 100L + offset;
+                 _target.Owner.ActionsTargetOnMe.Add(actionIndivisualId);
+                 battleManager.activeActionIds.Add(actionIndivisualId);
+                 float waitTime = _action.ExecTime[i];
+@@ -1663,7 +1664,7 @@
+ 
+                 }
+                 else
+-                    _action.IdOffsetDictionary[_target] = ids[i];
++                    _action.IdOffsetDictionary[_target] = offset;
+ 
+                 if (i == _action.ExecTime.Length - 1 && _action.OnActionEnd != null && (_action.ActionType != eActionType.CONTINUOUS_ATTACK && _action.ActionType != eActionType.MOVE))
+                     _action.OnActionEnd();
+--- a/Assets/Scrips/Elements/ActionParameter.cs
++++ b/Assets/Scrips/Elements/ActionParameter.cs
+@@ -410,7 +410,7 @@
+             ValueDictionary additionalValue = AdditionalValue;
+             ValueDictionary multipleValue = MultipleValue;
+             ValueDictionary divideValue = DivideValue;
+-            Func<ActionParameter, eValueNumber, DoubleWithEx> func = (_action, _type) =>
++            DoubleWithEx func(ActionParameter _action, eValueNumber _type)
+             {
+                 DoubleWithEx num1 = 0.0;
+                 if (additionalValue != null && additionalValue.TryGetValue(_type, out var value))
+@@ -430,7 +430,7 @@
+                 var result = (num1 + num4) * num2 / num3;
+                 var opp = oppositeValue.TryGetValue(_type, out var val) ? val : 0;
+                 return result * (1 - oppositeActionProb) + opp * oppositeActionProb;
+-            };
++            }
+             ValueDictionary _valueDictionary = new ValueDictionary();
+             _valueDictionary.Add(eValueNumber.VALUE_1, func(this, eValueNumber.VALUE_1));
+             _valueDictionary.Add(eValueNumber.VALUE_2, func(this, eValueNumber.VALUE_2));
