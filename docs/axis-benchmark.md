@@ -2,6 +2,29 @@
 
 本工具供 axis-batch-1 及其升级版使用。OpenAI Codex 受 quickgk 委托修改，遵循仓库 LICENSE。普通运行仍使用 run.sh。短测不会导出用于正式使用的优化工作簿，不能用它接续生产批次。
 
+## 第五轮可选协程版本
+
+[验证提交 635ebb33](https://github.com/quickgk/PCRCalculator/commit/635ebb33f4a450541fa143bebaaddc26e7e4ea3c) 的 [Ubuntu 验证与打包](https://github.com/quickgk/PCRCalculator/actions/runs/50808283695) 已通过。默认升级仍使用第四轮战斗代码。只有给升级程序指定 `--fast-coroutines` 才会选用另外四份离线编译输入。该开关与 `--adaptive` 分开控制，生成目录的 `axis-build.json` 记录两项选择。旧批次用原程序续跑。
+
+候选版将 Buff 等待放在已有协程数据对象上，按原顺序逐次检查暂停、禁用、严格大于的浮点到期条件和驱散标记。保留初次推进和清理位置。延迟技能改用当前动作偏移量与局部函数。未采用印记缓存。共享源码和普通服务器编译列表保持原样。自动验证包括 11,264 个计时用例、默认与候选编译、合成五种子跨版本回放。真实队伍在 Windows 另行核验，尚无真实 Ubuntu 队伍的吞吐结论。
+
+### Ubuntu 小规模对照
+
+登录 GitHub 下载[第五轮升级包 axis-batch-upgrade.zip](https://github.com/quickgk/PCRCalculator/actions/runs/50808283695/artifacts/17441695138)，另存[配套脚本 verify-v5.py](../scripts/AxisThroughput/verify-v5.py)，都放入主目录。脚本单独提供，绑定本次产物的 SHA-256。产物过期或另一次构建的 ZIP 不能直接套用该脚本。准备前请确认有两份 app、src、db、xlsx 的剩余空间，Ubuntu 需要 Python 3.9+、tar、bash 和 .NET 8 ASP.NET Core 运行时。
+
+```bash
+cd ~
+python3 verify-v5.py prepare ~/axis-batch-v3
+```
+
+把参数换成现有批跑根目录即可。脚本核对 ZIP、生成 `~/axis-v5-check/control` 与 `~/axis-v5-check/candidate` 并检查选表。不启动模拟，不覆盖已有目录。需要对照时另行执行以下命令。
+
+```bash
+python3 ~/verify-v5.py compare
+```
+
+默认版生成 D32 和 D42 各 32 条候选，候选版按相同输入与种子回放。每版共 320 场，最多 16 线程，每份每版预算 60 秒。结果保存在两个目录各自的 `benchmarks` 下。两份均应显示“固定回放一致”。优先核对 `trace_equal`，再检查 `sim_s_delta_pct`。短测包含首次加载，不能直接外推万代耗时。固定回放期间，旧入口可能在内部日志中报告“未完成指定代数”。仅当 benchmark.sh 通过完成标记、场数及逐场输出核对时，才视为固定回放成功。常规搜索中的同名错误需要排查。
+
 ## 第四轮安装
 
 登录 GitHub 下载 [第四轮 axis-batch-upgrade.zip](https://github.com/quickgk/PCRCalculator/actions/runs/50586529095/artifacts/17349787138)，放到主目录，命名为 axis-batch-upgrade-v4.zip。[验证运行](https://github.com/quickgk/PCRCalculator/actions/runs/50586529095) 对应提交 [5c7f8eaa](https://github.com/quickgk/PCRCalculator/commit/5c7f8eaaa7c93d5bd7539eb4f1ac253392a5c10e)，编译、并发与模型回归、跨任务缓存隔离、自适应边界、五种子回放、离线升级与 Linux 打包均通过。该产物受 GitHub 保留策略影响。需要原批跑目录、Python 3.9 以上和 .NET 8。请先确认有足够空间复制 app、src、db 和 xlsx。原目录、历史结果和原始入口会保留。每次使用新目录、新批次名。
