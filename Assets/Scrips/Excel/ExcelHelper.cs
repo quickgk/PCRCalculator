@@ -470,7 +470,9 @@ namespace ExcelHelper
                     TimelineData.playerGroupData.playerData.playrCharacters,
                     GuildManager.Instance.GetFinalTalentSkillNodeDescription(),
                     GuildManager.Instance.GetFinalTeamSkillNodeDescription());
-                File.WriteAllText(filePath + ".asm", AsmTimelineScriptExporter.CreateContent(context));
+                int battleTime = MyGameCtrl.Instance?.tempData?.SettingData?.limitTime ??
+                    BattleManager.DefaultBattleTimeSeconds;
+                File.WriteAllText(filePath + ".asm", AsmTimelineScriptExporter.CreateContent(context, battleTime));
             }
             if (PyExportEnabled)
                 AutoTimelineLegacyScriptExporter.WriteScriptSet(TimelineData, filePath);
@@ -773,7 +775,7 @@ namespace ExcelHelper
                 sheet.Column(16).Width = 19; sheet.Column(17).Width = 16; sheet.Column(18).Width = 48;
             }
             int last = template.Dimension.End.Row, timeUp = firstRow + casts.Count;
-            sheet.Cells[firstRow, 1, last, 10].Clear();
+            sheet.Cells[firstRow, 1, last, 11].Clear();
             sheet.Cells[8, 12, last, 13].Clear(); // The template's SET hints, below its version panel.
 
             int Second(int f) => limitTime - f / 60;
@@ -801,16 +803,16 @@ namespace ExcelHelper
                 bool change = Changes(i);
 
                 int source = w.afterCast < 0 ? timeUp : firstRow + w.afterCast;
-                template.Cells[source, 1, source, 10].Copy(sheet.Cells[row, 1]);
+                template.Cells[source, 1, source, 11].Copy(sheet.Cells[row, 1]);
                 bool bossSwitch = change && cast?.isBossUB == true;
                 if (cast == null || bossSwitch)
                 {
                     // Opening/timed rows and a BOSS with a switch need a separate operation cell.
-                    sheet.Cells[row, 2, row, 10].Merge = false;
+                    sheet.Cells[row, 2, row, 11].Merge = false;
                     sheet.Cells[row, 4, row, 6].Merge = true;
-                    sheet.Cells[row, 9, row, 10].Merge = true;
+                    sheet.Cells[row, 10, row, 11].Merge = true;
                 }
-                if (i == 0 || bossSwitch) sheet.Cells[row, 1, row, 10].Style.Fill.PatternType = ExcelFillStyle.None;
+                if (i == 0 || bossSwitch) sheet.Cells[row, 1, row, 11].Style.Fill.PatternType = ExcelFillStyle.None;
                 sheet.Cells[row, 1].Value = i == 0 ? 0 : w.frame;
                 sheet.Cells[row, 1].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
                 sheet.Cells[row, 2].Value = i == 0 ? "开局" : second >= 60 ? $"{second / 60}:{second % 60:00}" : (object)second;
@@ -828,7 +830,7 @@ namespace ExcelHelper
                 }
                 row++;
             }
-            template.Cells[timeUp, 1, timeUp, 10].Copy(sheet.Cells[row, 1]);
+            template.Cells[timeUp, 1, timeUp, 11].Copy(sheet.Cells[row, 1]);
         }
 
         private static void CreateGuildTimeLineExcel(FileInfo newFile)
@@ -872,10 +874,10 @@ namespace ExcelHelper
                 worksheet0.Cells[1, 2, 2, 2].Merge = true;
                 worksheet0.MySetValue(1, 2,
                     MainManager.Instance.GuildBattleData.SettingData.GetCurrentBossDes(), 16, blod: true, backColor: backColotInt_1);
-                worksheet0.Cells[1, 3, 2, 10].Merge = true;
+                worksheet0.Cells[1, 3, 2, 11].Merge = true;
                 // TimelineData.timeLineName= TimelineData.timeLineName.Substring(2, 1) == "#" ? TimelineData.timeLineName[4..] : TimelineData.timeLineName[3..];
                 worksheet0.MySetValue(1, 3, TimelineData.timeLineName, 16, blod: true, backColor: backColotInt_1);
-                worksheet0.Cells[1, 3, 2, 10].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
+                worksheet0.Cells[1, 3, 2, 11].Style.HorizontalAlignment = ExcelHorizontalAlignment.Center;
                 worksheet0.Cells[3, 2, 5, 2].Merge = true;
                 worksheet0.MySetValue(3, 2, TimelineData.exceptDamage + "w", 14, blod: true, fontColor: new int[3] { 26, 36, 242 }, backColor: backColotInt_1);
                 worksheet0.InsertImage(TimelineData.charImages.Last(), 2, 1, false, 1, 3);
@@ -947,10 +949,10 @@ namespace ExcelHelper
                 }
                 currentLineNum += MainManager.Instance.UnitRoleDataDic.Count > 0 ? 2 : 0;
                 currentLineNum += GuildManager.Instance.IsGuildBoss ? 9:18;
-                worksheet0.Cells[3, 8, 3, 10].Merge = true;
+                worksheet0.Cells[3, 8, 3, 11].Merge = true;
                 worksheet0.MySetValue(3, 8, "备注", blod: true, backColor: backColotInt_2);
-                worksheet0.Cells[4, 8, currentLineNum - 1, 10].Merge = true;
-                worksheet0.Cells[4, 8, 10, 10].Style.VerticalAlignment = ExcelVerticalAlignment.Top;
+                worksheet0.Cells[4, 8, currentLineNum - 1, 11].Merge = true;
+                worksheet0.Cells[4, 8, 10, 11].Style.VerticalAlignment = ExcelVerticalAlignment.Top;
                 // worksheet0.InsertImage(TimelineData.charImages.Last(), 2, 7, false,3,8);//boss头像
                 worksheet0.MySetValue(currentLineNum, 1, "帧数");
                 worksheet0.MySetValue(currentLineNum, 2, "秒数", blod: true, backColor: backColotInt_2);
@@ -959,8 +961,10 @@ namespace ExcelHelper
                 worksheet0.MySetValue(currentLineNum, 4, "操作", blod: true, backColor: backColotInt_2);
                 worksheet0.MySetValue(currentLineNum, 7, "伤害", blod: true, backColor: backColotInt_2);
                 worksheet0.MySetValue(currentLineNum, 8, "ub总伤", blod: true, backColor: backColotInt_2);
-                worksheet0.Cells[currentLineNum, 9, currentLineNum, 10].Merge = true;
-                worksheet0.MySetValue(currentLineNum, 9, "说明", blod: true, backColor: backColotInt_2);
+                worksheet0.MySetValue(currentLineNum, 9, "总伤害", blod: true, backColor: backColotInt_2);
+                worksheet0.Cells[currentLineNum, 10, currentLineNum, 11].Merge = true;
+                worksheet0.MySetValue(currentLineNum, 10, "说明", blod: true, backColor: backColotInt_2);
+                worksheet0.Column(9).Width = 12;
                 int firstRow = ++currentLineNum;
                 List<UBDetail> UBList = TimelineData.uBDetails;
                 //UBList.Sort((a, b) => a.UBTime - b.UBTime);
@@ -1045,12 +1049,13 @@ namespace ExcelHelper
                         worksheet0.MySetValue(currentLineNum, 2, second);
                     if (a.isBossUB)
                     {
-                        worksheet0.Cells[currentLineNum, 3, currentLineNum, 10].Merge = true;
+                        worksheet0.Cells[currentLineNum, 3, currentLineNum, 8].Merge = true;
+                        worksheet0.Cells[currentLineNum, 10, currentLineNum, 11].Merge = true;
                         worksheet0.MySetValue(currentLineNum, 3, a.enemyData.name, backColor:backColotInt_1);
                     }
                     else
                     {
-                        worksheet0.Cells[currentLineNum, 9, currentLineNum, 10].Merge = true;
+                        worksheet0.Cells[currentLineNum, 10, currentLineNum, 11].Merge = true;
                         worksheet0.MySetValue(currentLineNum, 3, a.unitData.GetNicName());
                         worksheet0.Cells[currentLineNum, 4, currentLineNum, 6].Merge = true;
                         worksheet0.MySetValue(currentLineNum, 4, a.description);
@@ -1058,11 +1063,18 @@ namespace ExcelHelper
                         worksheet0.MySetValue(currentLineNum, 7, a.Damage , fontColor: a.Critical ? new int[3] { 255, 0, 0 } : new int[3] { 0, 0, 0 }, blod: a.Critical);
                         worksheet0.MySetValue(currentLineNum, 8, a.totalDamage, fontColor:  new int[3] { 102, 0, 204 }, blod:true);
           }
+                    long cumulativeDamage = TimelineData.playerUnitDamageDic != null &&
+                                            TimelineData.playerUnitDamageDic.TryGetValue(0, out var allPlayerDamages)
+                        ? allPlayerDamages
+                        .Where(damage => damage.xValue <= a.UBTime)
+                        .Sum(damage => (long)damage.yValue)
+                        : 0;
+                    worksheet0.MySetValue(currentLineNum, 9, cumulativeDamage);
           currentLineNum++;
                 }
-                worksheet0.Cells[currentLineNum, 2, currentLineNum, 10].Merge = true;
+                worksheet0.Cells[currentLineNum, 2, currentLineNum, 11].Merge = true;
                 worksheet0.MySetValue(currentLineNum, 2, "TIME UP", backColor: backColotInt_1);
-                using (ExcelRange r = worksheet0.Cells[1, 2, currentLineNum, 10])
+                using (ExcelRange r = worksheet0.Cells[1, 2, currentLineNum, 11])
                 {
                     r.Style.Border.Top.Style = ExcelBorderStyle.Thin;
                     r.Style.Border.Bottom.Style = ExcelBorderStyle.Thin;

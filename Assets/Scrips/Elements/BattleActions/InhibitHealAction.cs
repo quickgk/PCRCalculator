@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.InhibitHealAction
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using System;
+﻿using System;
 using System.Collections.Generic;
 using Elements.Battle;
 using PCRCaculator.Guild;
@@ -49,7 +43,7 @@ namespace Elements
             double pp = BattleUtil.GetDodgeByLevelDiff(_skill.Level, _target);
 
             var randomData = new RandomData(_source, _target.Owner, ActionId, 13, (float)pp);
-            if (BattleManager.Random(0.0f, 1f, ref randomData) < (double)BattleUtil.GetDodgeByLevelDiff(_skill.Level, _target))
+            if (BattleManager.Random(0.0f, 1f, ref randomData) < pp || TargetAssignment == eTargetAssignment.OWNER_SITE)
             {
                 AppendIsAlreadyExeced(_target.Owner, _num);
                 _target.Owner.SetAbnormalState(_source, abnormalStateDic[(eInhibitType)base.ActionDetail1], (base.AbnormalStateFieldAction == null) ? (float)_valueDictionary[eValueNumber.VALUE_2] : 9999f, this, _skill, _valueDictionary[eValueNumber.VALUE_1]);

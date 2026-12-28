@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.BarrierAction
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 
@@ -30,7 +24,7 @@ namespace Elements
         {
             base.ExecAction(_source, _target, _num, _sourceActionController, _skill, _starttime, _enabledChildAction, _valueDictionary);
             AppendIsAlreadyExeced(_target.Owner, _num);
-            var intReverseTruncate = BattleUtil.DoubleToLongReverseTruncate(_valueDictionary[eValueNumber.VALUE_1]);
+            var intReverseTruncate = BattleUtil.ReverseTruncateParameter(_valueDictionary[eValueNumber.VALUE_1]);
             switch (ActionDetail1)
             {
                 case 1:

@@ -1,10 +1,4 @@
-// Decompiled with JetBrains decompiler
-// Type: Elements.UnitActionController
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -771,7 +765,7 @@ namespace Elements
             {
                 if (actionParameter != null && actionParameter.Value != null)
                 {
-                    actionParameter.Value[eValueNumber.VALUE_3] = _additionalAttackEnhance / 10000.0f + 1.0f;
+                    actionParameter.Value[eValueNumber.VALUE_3] = _additionalAttackEnhance / 10000.0 + 1.0;
                     // TODO strange of overwriting this value find the reason
                 }
             }
@@ -1174,7 +1168,7 @@ namespace Elements
                 GuildCalculator.Instance.dmglist.Add(new ProbEvent
                 {
                     unit = Owner.UnitNameEx,
-                    predict = hash => e.Emulate(hash) < 1000f,
+                    predict = hash => !BattleUtil.LessThanOrApproximately(1000d, e.Emulate(hash)),
                     exp = hash => $"{e.ToExpression(hash)} < 1000",
                     description = $"({BattleHeaderController.CurrentFrameCount}){Owner.UnitNameEx}的UB没开出"
                 });
@@ -2919,7 +2913,7 @@ namespace Elements
                     List<BasePartsData> basePartsDataList2 = new List<BasePartsData>();
                     for (int index = 0; index < targetList.Count; ++index)
                     {
-                        if ((double)targetList[index].Owner.Energy == 1000.0)
+                        if (BattleUtil.Approximately((double)targetList[index].Owner.Energy, 1000d))
                             basePartsDataList1.Add(targetList[index]);
                         else
                             basePartsDataList2.Add(targetList[index]);

@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.ChangeParameterFieldAction
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using System;
+﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -39,7 +33,7 @@ namespace Elements
         {
             base.ExecAction(_source, _target, _num, _sourceActionController, _skill, _starttime, _enabledChildAction, _valueDictionary);
             UnitCtrl.BuffParamKind changeParamKind = BuffDebuffAction.GetChangeParamKind(ActionDetail1);
-            var intReverseTruncate = (float)BattleUtil.DoubleToIntReverseTruncate(_valueDictionary[eValueNumber.VALUE_1]);
+            var intReverseTruncate = BattleUtil.DoubleToIntReverseTruncate(_valueDictionary[eValueNumber.VALUE_1]);
             GameObject gameObject1 = null;
             GameObject gameObject2 = null;
             if (ActionEffectList.Count > 0)

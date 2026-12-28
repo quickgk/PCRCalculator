@@ -24,7 +24,7 @@ namespace PCRCaculator
 
     public static class DatabaseCacheContract
     {
-        public const int CurrentSchemaVersion = 14;
+        public const int CurrentSchemaVersion = 19;
 
         public static T ResolveSharedDatabase<T>(T primary, Func<T> createSeparate, bool sharesPrimary)
             where T : class
@@ -130,7 +130,7 @@ namespace PCRCaculator
                     pair.Value.ratitydatas_rate == null ||
                     pair.Value.ratitydatas_rate.Count == 0 ||
                     pair.Value.raritydatas.Count != pair.Value.ratitydatas_rate.Count ||
-                    pair.Value.ratitydatas_rate.Any(data => data == null)))
+                    pair.Value.ratitydatas_rate.Any(data => data?.Length != 17)))
                 return Reject("unitRarityDic 包含不完整条目", out reason);
             if (cache.skillDataDic.Any(pair =>
                     pair.Value?.skillactions == null || pair.Value.skillactions.Length != 20 ||
@@ -144,6 +144,9 @@ namespace PCRCaculator
                 return Reject("allUnitAttackPatternDic 包含不完整条目", out reason);
             if (cache.enemyDataDic.Any(pair => !IsEnemyDataComplete(pair.Value)))
                 return Reject("enemyDataDic 包含不完整条目", out reason);
+            if (cache.summonEnemyParameters == null || cache.summonEnemyParameters.Any(pair =>
+                    pair.Key != pair.Value?.enemy_id || !IsEnemyDataComplete(pair.Value)))
+                return Reject("summonEnemyParameters 包含不完整条目", out reason);
             if (cache.towerEnemyParameterDic == null ||
                 cache.towerEnemyParameterDic.Any(pair =>
                     pair.Key != pair.Value?.enemy_id || !IsEnemyDataComplete(pair.Value)))
@@ -189,7 +192,9 @@ namespace PCRCaculator
                 if (orderedSources == null || orderedSources.Length == 0)
                     return Reject("没有可用于计算指纹的数据库来源", out reason);
 
-                var identityBuilder = new StringBuilder();
+                // Cached BaseData contains converted hundredths. Identical source files
+                // previously produced different integers through a float intermediate.
+                var identityBuilder = new StringBuilder("BaseData:double-hundredths-v1\n");
                 foreach (var source in orderedSources)
                 {
                     if (string.IsNullOrWhiteSpace(source.Path) || !File.Exists(source.Path))

@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.AttackFieldAction
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using System;
+﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -43,26 +37,26 @@ namespace Elements
         {
             base.ExecAction(_source, _target, _num, _sourceActionController, _skill, _starttime, _enabledChildAction, _valueDictionary);
             if (ActionDetail3 != 0)
-                EnergyChargeMultiple = 1f - ActionDetail3 / 100f;
+                EnergyChargeMultiple = 1d - ActionDetail3 / 100d;
             DamageData.eDamageType eDamageType;
             DoubleWithEx num;
             if (ActionDetail1 == 5)
             {
                 eDamageType = (DamageData.eDamageType)_source.AtkType;
                 if (eDamageType == DamageData.eDamageType.ATK)
-                    num = _valueDictionary[eValueNumber.VALUE_1] + _valueDictionary[eValueNumber.VALUE_3] * (_source.IsPartsBoss ? parts.GetAtkZero() : _source.AtkZero);
+                    num = _valueDictionary[eValueNumber.VALUE_1] + _valueDictionary[eValueNumber.VALUE_3] * (_source.IsPartsBoss ? (DoubleWithEx)parts.GetAtkZero() : (DoubleWithEx)_source.AtkZero);
                 else
-                    num = _valueDictionary[eValueNumber.VALUE_1] + _valueDictionary[eValueNumber.VALUE_3] * (_source.IsPartsBoss ? parts.GetMagicStrZero() : _source.MagicStrZero);
+                    num = _valueDictionary[eValueNumber.VALUE_1] + _valueDictionary[eValueNumber.VALUE_3] * (_source.IsPartsBoss ? (DoubleWithEx)parts.GetMagicStrZero() : (DoubleWithEx)_source.MagicStrZero);
             }
             else if (ActionDetail1 % 2 == 0)
             {
                 eDamageType = DamageData.eDamageType.MGC;
-                num = _valueDictionary[eValueNumber.VALUE_1] + _valueDictionary[eValueNumber.VALUE_3] * (_source.IsPartsBoss ? parts.GetMagicStrZero() : _source.MagicStrZero);
+                num = _valueDictionary[eValueNumber.VALUE_1] + _valueDictionary[eValueNumber.VALUE_3] * (_source.IsPartsBoss ? (DoubleWithEx)parts.GetMagicStrZero() : (DoubleWithEx)_source.MagicStrZero);
             }
             else
             {
                 eDamageType = DamageData.eDamageType.ATK;
-                num = _valueDictionary[eValueNumber.VALUE_1] + _valueDictionary[eValueNumber.VALUE_3] * (_source.IsPartsBoss ? parts.GetAtkZero() : _source.AtkZero);
+                num = _valueDictionary[eValueNumber.VALUE_1] + _valueDictionary[eValueNumber.VALUE_3] * (_source.IsPartsBoss ? (DoubleWithEx)parts.GetAtkZero() : (DoubleWithEx)_source.AtkZero);
             }
             GameObject gameObject1 = null;
             GameObject gameObject2 = null;

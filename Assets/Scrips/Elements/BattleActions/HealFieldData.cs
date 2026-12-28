@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.HealFieldData
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using Elements.Battle;
+﻿using Elements.Battle;
 
 namespace Elements
 {
@@ -39,7 +33,7 @@ namespace Elements
     {
       int index = 0;
       for (int count = TargetList.Count; index < count; ++index)
-                TargetList[index].Owner.SetRecovery((int)Value, 0, IsMagic ? UnitCtrl.eInhibitHealType.MAGIC : UnitCtrl.eInhibitHealType.PHYSICS, TargetList[index].Owner, UnitCtrl.GetHealDownValue(Source), _target: TargetList[index], _releaseToad: true);
+                TargetList[index].Owner.SetRecovery(BattleUtil.DoubleToLong(Value), 0, IsMagic ? UnitCtrl.eInhibitHealType.MAGIC : UnitCtrl.eInhibitHealType.PHYSICS, TargetList[index].Owner, _healDownValue: UnitCtrl.GetHealDownValue(Source), _target: TargetList[index], _releaseToad: true);
 
             //this.TargetList[index].Owner.SetRecovery((int) this.Value, this.IsMagic ? UnitCtrl.eInhibitHealType.MAGIC : UnitCtrl.eInhibitHealType.PHYSICS, this.TargetList[index].Owner, _target: this.TargetList[index]);
     }

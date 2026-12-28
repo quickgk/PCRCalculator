@@ -247,12 +247,20 @@ namespace PCRCaculator.SQL
             return ReadDatas(func, allowMissingSchema: true);
         }
 
-        private T[] ReadDatas<T>(Func<T, bool> func, bool allowMissingSchema) where T : new()
+        protected T[] ReadRecoveryTiers<T>() where T : RecoveryAttenuation, new()
+        {
+            // SELECT * silently maps absent columns to zero. A configured zero rate is valid.
+            return ReadDatas<T>(null, allowMissingSchema: true,
+                query: $"SELECT limit_value, correction_value FROM {typeof(T).Name} ORDER BY limit_value");
+        }
+
+        protected T[] ReadDatas<T>(Func<T, bool> func, bool allowMissingSchema, string query = null) where T : new()
         {
             var conn = new SQLiteConnection(path, @readonly ? SQLiteOpenFlags.ReadOnly : SQLiteOpenFlags.ReadWrite);
             lock (connections) connections.Add(conn);
             try
             {
+                if (query != null) return conn.Query<T>(query).ToArray();
                 return func == null ? conn.Table<T>().ToArray() : conn.Table<T>().Where(func).ToArray();
             }
             catch (Exception ex)
@@ -747,6 +755,7 @@ namespace PCRCaculator.SQL
         public Dictionary<int, int[]> WeaknessDic { get; private set; }
         public Dictionary<int, talentFormationData> TalentFormationDic { get; private set; }
         public Dictionary<int, EnemyData> Dic2 { get; private set; }
+        public Dictionary<int, EnemyData> SummonEnemyParameters { get; } = new();
         public Dictionary<int, EnemyData> TowerEnemyParameterDic { get; private set; }
         public Dictionary<int, WaveGroupDataBase> SecretDungeonWaveGroupDataDic { get; private set; }
         public Dictionary<int, EnemyData> TalentQuestEnemyParameterDic { get; private set; }
@@ -774,6 +783,8 @@ namespace PCRCaculator.SQL
         public Dictionary<int, string> ExEquipmentName_cn { get; private set; }
         public Dictionary<int, string[]> Dic11 { get; private set; }
         public Dictionary<int, string> Dic12 { get; private set; }
+        public RecoveryAttenuation[] TpRecoveryAttenuation { get; private set; }
+        public RecoveryAttenuation[] LifeStealAttenuation { get; private set; }
         public List<EReduction> eReductions { get; private set; }
         public Dictionary<int, Dictionary<int, ex_equipment_data>[]> unitExEquips { get; private set; }
         public Dictionary<int, List<extra_effect_unit_group>> extraEffectUnitGroupDic { get; private set; }
@@ -868,6 +879,12 @@ namespace PCRCaculator.SQL
                 limit = Math.Max(limit, process);
             }
             return limit;
+        }
+
+        internal void LoadRecoveryAttenuation()
+        {
+            TpRecoveryAttenuation = ReadRecoveryTiers<tp_recovery_at>();
+            LifeStealAttenuation = ReadRecoveryTiers<hp_drain_at>();
         }
 
         // TRAP: this method uses thread static field, so make sure not to run the method two times at once
@@ -1342,7 +1359,7 @@ namespace PCRCaculator.SQL
                 skillData.loopEnd = pattern.loop_end;
                 skillData.atkPatterns = pattern.GetAllPatterns().ToArray();
                 List<BaseData> d1 = new List<BaseData>();
-                List<BaseData> d2 = new List<BaseData>();
+                var d2 = new List<double[]>();
                 foreach (var t6 in pair.Value)
                 {
                     d1.Add(t6.GetBaseData());
@@ -1442,11 +1459,14 @@ namespace PCRCaculator.SQL
         }
         private Dictionary<int, EnemyData> GetEnemyDataDic()
         {
-            Dictionary<int, EnemyData> dic = new Dictionary<int, EnemyData>();
-            //Dictionary<int, EnemyData> dic = new Dictionary<int, EnemyData>();
-
-            var list = GetDatas<enemy_parameter>(a => a.enemy_id >= 400000000 && a.enemy_id <= 620000000);
-            int idx = 0;
+            var dic = new Dictionary<int, EnemyData>();
+            SummonEnemyParameters.Clear();
+            // Quest summons can live outside the regular boss range. Do not add
+            // those enemy parameter IDs to the selectable enemy dictionary.
+            var list = ReadDatas<enemy_parameter>(null, allowMissingSchema: false, query:
+                $@"SELECT * FROM enemy_parameter WHERE enemy_id BETWEEN 400000000 AND 620000000
+                   OR enemy_id IN (SELECT action_detail_2 FROM skill_action
+                                   WHERE action_type = {(int)eActionType.SUMMON} AND action_detail_2 >= 1000000)");
             foreach (var dd in list)
             {
                 if (!dic1.ContainsKey(dd.unit_id))
@@ -1507,9 +1527,10 @@ namespace PCRCaculator.SQL
                 }
                 e.skillData = skillData;
 
-                dic.Add(e.enemy_id, e);
-                idx++;
-
+                if (e.enemy_id >= 400000000 && e.enemy_id <= 620000000)
+                    dic.Add(e.enemy_id, e);
+                else
+                    SummonEnemyParameters.Add(e.enemy_id, e);
             }
             return dic;
         }
