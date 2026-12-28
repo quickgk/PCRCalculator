@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.BlindAction
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using Elements.Battle;
 using PCRCaculator.Guild;
 
@@ -47,15 +41,15 @@ namespace Elements
         {
             base.ExecAction(_source, _target, _num, _sourceActionController, _skill, _starttime, _enabledChildAction, _valueDictionary);
             // double judgeNum = (double)(_valueDictionary[eValueNumber.VALUE_3] * 0.01f) * BattleUtil.GetDodgeByLevelDiff(_skill.Level, _target);
-            double judgeNum = BattleUtil.CalcDodgeByLevelDiffUseParam(_skill.Level, _source, _target, IsExEquipSkillAction, (float)(_valueDictionary[eValueNumber.VALUE_3] * 0.01f));
+            float judgeNum = BattleUtil.CalcDodgeByLevelDiffUseParam(_skill.Level, _source, _target, IsExEquipSkillAction, (float)_valueDictionary[eValueNumber.VALUE_3] * 0.01f);
             var randomData = new RandomData(_source, _target.Owner, ActionId, 5, (float)judgeNum);
-            double randomNum = BattleManager.Random(0.0f, 1f, ref randomData);
+            float randomNum = BattleManager.Random(0.0f, 1f, ref randomData);
 
             if (MyGameCtrl.Instance.tempData.isGuildBattle && MyGameCtrl.Instance.tempData.randomData.TryJudgeRandomSpecialSetting(_source, _target.Owner, _skill, eActionType.BLIND, BattleHeaderController.CurrentFrameCount, out float fix))
             {
                 randomNum = 1-fix;
             }
-            if (randomNum <=judgeNum)
+            if (BattleUtil.LessThanOrApproximately(randomNum, judgeNum) || _target.Owner.IsForceHit(ActionType, ActionDetail2))
             {
                 AppendIsAlreadyExeced(_target.Owner, _num);
                 _target.Owner.SetAbnormalState(_source, AbnormalStateDic[(eBlindType)base.ActionDetail2], (base.AbnormalStateFieldAction == null) ? (float)_valueDictionary[eValueNumber.VALUE_1] : 90f, this, _skill, base.ActionDetail1);

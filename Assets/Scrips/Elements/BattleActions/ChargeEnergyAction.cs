@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.ChargeEnergyAction
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using System;
+﻿using System;
 using System.Collections.Generic;
 
 namespace Elements
@@ -55,7 +49,7 @@ namespace Elements
             {
                 _energy = Math.Max(_energy, -owner.GetAbnormalStateMainValue(UnitCtrl.eAbnormalStateCategory.ENERGY_DAMAGE_REDUCE_LIMIT));
             }
-            _target.Owner.ChargeEnergy(eSetEnergyType.BY_CHANGE_ENERGY, _energy, ActionDetail1 == 1 || ActionDetail1 == 4, _source, _effectType: EffectType,action:action, _useRecoveryRate: ActionDetail1 != 4);
+            _target.Owner.ChargeEnergy(eSetEnergyType.BY_CHANGE_ENERGY, _energy, _hasEffect: ActionDetail1 == 1 || ActionDetail1 == 4, _source: _source, _effectType: EffectType,action:action, _useRecoveryRate: ActionDetail1 != 4);
     }
 
     public override void SetLevel(float _level)

@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.Battle.KGNDCAGJKDC
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using PCRCaculator.Guild;
+﻿using PCRCaculator.Guild;
 using static UnityEngine.UI.GridLayoutGroup;
 
 namespace Elements.Battle
@@ -144,7 +138,7 @@ namespace Elements.Battle
                         GuildCalculator.Instance.dmglist.Add(new ProbEvent
                         {
                             unit = enemyCtrl.UnitNameEx,
-                            predict = hash => e.Emulate(hash) >= 1000f,
+                            predict = hash => BattleUtil.LessThanOrApproximately(1000d, e.Emulate(hash)),
                             exp = hash => $"{e.ToExpression(hash)} >= 1000",
                             description = $"({BattleHeaderController.CurrentFrameCount}){enemyCtrl.UnitNameEx}的UB提前开出"
                         });

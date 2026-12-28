@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.FirearmCtrl
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -279,10 +273,23 @@ namespace Elements
             return false;
         }
 
+        private bool collisionDetectionForLinear()
+        {
+            float num1 = transform.position.x + ColliderBox.center.x;
+            float num2 = ColliderBox.extents.x * 0.5f;
+            double num3 = FireTarget.GetColliderCenter().x + (double)FireTarget.GetPosition().x;
+            float num4 = FireTarget.GetColliderSize().x * 0.5f;
+            return speed.x > 0f
+                ? BattleUtil.LessThanOrApproximately((float)num3 - num4, num1 + num2)
+                : BattleUtil.LessThanOrApproximately(num1 - num2, (float)num3 + num4);
+        }
+
         private bool collisionDetection(bool _hitFlag, float _currentTime)
         {
             if ((MoveType == eMoveTypes.PARABORIC || MoveType == eMoveTypes.PARABORIC_ROTATE) && _currentTime < duration * 0.5 || (_hitFlag || InFlag))
                 return _hitFlag;
+            if (MoveType == eMoveTypes.LINEAR)
+                return collisionDetectionForLinear();
             float num1 = transform.position.x + ColliderBox.center.x;
             float num2 = ColliderBox.extents.x * 0.5f;
             double num3 = FireTarget.GetColliderCenter().x + (double)FireTarget.GetPosition().x;
@@ -291,8 +298,7 @@ namespace Elements
             float _b2 = num1 + num2;
             float _a1 = (float)num3 - num4;
             float _a2 = (float)num3 + num4;
-            //Debug.Log(BattleHeaderController.CurrentFrameCount + "-弹道检测：" + num1 + "--" + num2 + "--" + num3+"--"+num4);
-            if (_a1 >= (double)_b2 && !BattleUtil.Approximately(_a1, _b2) || _a2 <= (double)_b1 && !BattleUtil.Approximately(_a2, _b1))
+            if (_a1 >= _b2 && !BattleUtil.Approximately(_a1, _b2) || _a2 <= _b1 && !BattleUtil.Approximately(_a2, _b1))
                 return _hitFlag;
             if (MoveType != eMoveTypes.PARABORIC && MoveType != eMoveTypes.PARABORIC_ROTATE)
                 return true;

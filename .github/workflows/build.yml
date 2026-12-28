@@ -75,7 +75,7 @@ jobs:
         with:
           dotnet-version: '8.0.x'
       - name: Test server packaging
-        run: python3 scripts/test_build_server.py
+        run: python3 tests/test_build_server.py
       - name: Build project server package
         env:
           PACKAGE_VERSION: ${{ needs.version.outputs.value }}
@@ -95,6 +95,8 @@ jobs:
       (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
       (github.event_name == 'workflow_dispatch' && inputs.target != 'linux')
     timeout-minutes: 45
+    env:
+      UNITY_HUB_VERSION: '3.22.6'
     strategy:
       fail-fast: false
       matrix:
@@ -125,6 +127,25 @@ jobs:
           df -h .
           xcode-select -p
           xcrun --sdk macosx --show-sdk-version
+      # GameCI v4 uses --headless install, which Unity Hub 4 removed.
+      - name: Cache Unity Hub 3 for GameCI
+        if: matrix.target == 'macos'
+        id: unity-hub
+        uses: actions/cache@v4
+        with:
+          path: /Applications/Unity Hub.app
+          key: UnityHub-${{ runner.os }}-${{ runner.arch }}-${{ env.UNITY_HUB_VERSION }}
+      - name: Install Unity Hub 3 for GameCI
+        if: matrix.target == 'macos' && steps.unity-hub.outputs.cache-hit != 'true'
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o UnityHub.dmg "https://public-cdn.cloud.unity3d.com/hub/prod/${UNITY_HUB_VERSION}/UnityHubSetup-${UNITY_HUB_VERSION}-x64.dmg"
+          echo 'ec2b1cea97ba8c418cd87c9e216294224ac7cee393fa84c6d6b1d98d1f963b92  UnityHub.dmg' | shasum -a 256 -c -
+          mount_dir="$(mktemp -d)"
+          hdiutil attach UnityHub.dmg -readonly -nobrowse -mountpoint "$mount_dir"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          ditto "$mount_dir/Unity Hub.app" "/Applications/Unity Hub.app"
       - uses: game-ci/unity-builder@v4
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
@@ -132,6 +153,7 @@ jobs:
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
           unityVersion: auto
+          cacheUnityInstallationOnMac: ${{ matrix.target == 'macos' }}
           targetPlatform: ${{ matrix.target == 'macos' && 'StandaloneOSX' || 'StandaloneWindows64' }}
           buildMethod: ${{ matrix.target == 'macos' && 'BuildScript.BuildMacMonoFromCommandLine' || 'BuildScript.BuildWindowsMonoFromCommandLine' }}
           customParameters: -pcrBuildTarget ${{ matrix.target }} -pcrOutputRoot Builds --burst-disable-compilation

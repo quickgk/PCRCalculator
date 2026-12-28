@@ -13,22 +13,14 @@ namespace Elements
 
         public void StartTimer()
         {
-            Target.AppendCoroutine(updateTimer(), ePauseType.SYSTEM, Target);
+            Target.AppendCoroutine(updateTimer(), ePauseType.SYSTEM);
         }
 
         public DoubleWithEx CalcTranscendDamage(DoubleWithEx damage, DoubleWithEx totalDamage)
         {
-            if (totalDamage == 0.0)
-                return 0.0;
-
-            DoubleWithEx ratio = totalDamage.Select(total =>
-            {
-                if (total == 0.0)
-                    return 0.0;
-                return Math.Min(TranscendRate * total, TranscendLimit) / total;
-            }, $"transcend:{TranscendRate}:{TranscendLimit}");
-
-            return damage * ratio;
+            // A zero sample must not discard the other outcomes of the same roll.
+            var denominator = totalDamage.Select(x => x == 0d ? 1d : x, "NonzeroTotal");
+            return (TranscendRate * totalDamage).Min(TranscendLimit) * damage / denominator;
         }
 
         public void Disable()
@@ -39,14 +31,13 @@ namespace Elements
 
         private IEnumerator updateTimer()
         {
-            while (Timer > 0.0)
+            do
             {
+                yield return null;
                 if (Target == null || Target.IsDead || Target.IdleOnly)
                     break;
-
                 Timer -= Target.DeltaTimeForPause;
-                yield return null;
-            }
+            } while (Timer >= 0d);
 
             Disable();
         }

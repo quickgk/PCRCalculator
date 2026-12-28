@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.GiveValueAction
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using Elements.Battle;
@@ -226,7 +220,7 @@ namespace Elements
                     {
                         long num = _target.Owner.MaxHp;
                         double value = (num - (long)_target.Owner.Hp) / (double)num * _valueDictionary[eValueNumber.VALUE_2];
-                        _addValue[_evalue] = BattleUtil.DoubleToPerMille(value);
+                        _addValue[_evalue] = BattleUtil.DoubleToPerMile(value);
                         return;
                     }
                 case (int)eAdditiveValueType.MAX_HP:

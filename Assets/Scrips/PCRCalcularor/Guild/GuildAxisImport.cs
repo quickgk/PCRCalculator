@@ -217,12 +217,12 @@ namespace PCRCaculator.Guild
                 if (parsed.growth.TryGetValue("rank", out var ranks) && !string.Equals(unit.GetRankDescribe(), ranks[col], StringComparison.OrdinalIgnoreCase))
                 {
                     int[] rank = ranks[col].Substring(1).Split('-').Select(int.Parse).ToArray();
-                    if (rank[0]<1 || rank[0]>app.PlayerSetting.GetMaxRank() || !(rank[1]==0 || rank[1]==3 || rank[1]==5 || rank[1]==6)) throw new FormatException("不能唯一确定六个装备槽：" + ranks[col]);
+                    if (rank[0]<1 || rank[0]>app.PlayerSetting.GetMaxRank() || !(rank[1]==0 || rank[1]==3 || rank[1]==4 || rank[1]==5 || rank[1]==6)) throw new FormatException("不能唯一确定六个装备槽：" + ranks[col]);
                     unit.rank = rank[0];
                     var equipment = app.UnitRarityDic[id].GetRankEquipments(unit.rank);
                     for (int k=0;k<6;k++)
                     {
-                        bool wears = rank[1]==6 || rank[1]==5 && k!=0 || rank[1]==3 && k%2==1;
+                        bool wears = rank[1]==6 || rank[1]==5 && k!=0 || rank[1]==4 && (k%2==1 || k==4) || rank[1]==3 && k%2==1;
                         if (wears && !app.EquipmentDic.ContainsKey(equipment[k])) throw new FormatException("本地不存在所需装备："+ranks[col]);
                         unit.equipLevel[k] = wears ? app.EquipmentDic[equipment[k]].GetMaxLevel() : -1;
                     }

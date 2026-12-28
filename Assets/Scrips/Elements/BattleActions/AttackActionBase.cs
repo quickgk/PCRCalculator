@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.AttackActionBase
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using Cute;
+﻿using Cute;
 using Elements.Battle;
 using PCRCaculator.Guild;
 using System;
@@ -50,7 +44,23 @@ namespace Elements
           UnitActionController _sourceActionController)
         {
             base.ExecActionOnStart(_skill, _source, _sourceActionController);
-            parts = _source.BossPartsListForBattle.Find(e => e.Index == _skill.ParameterTarget);
+            parts = null;
+            if (!_source.IsPartsBoss) return;
+
+            // A zero-level skill can fall back to the unit's normal attack.
+            // That attack has no numbered part and reads the owner's stats.
+            if (_skill.SkillId == 1 && _skill.ParameterTarget == 0)
+            {
+                parts = _source.GetFirstParts(true);
+                return;
+            }
+
+            foreach (var part in _source.BossPartsListForBattle)
+            {
+                if (part.Index != _skill.ParameterTarget) continue;
+                parts = part;
+                break;
+            }
         }
 
         public override void ExecAction(
@@ -91,8 +101,7 @@ namespace Elements
             //end add
             if (_skill.CountBlind && _skill.CountBlindType == _actionDetail1)
             {
-                if (num < (double)_target.GetDodgeRate(_accuracy) && _actionDetail1 == eAttackType.PHYSICAL)
-                    _target.Owner.OnDodge.Call();
+                _target.Owner.OnDodge.Call();
                 _target.SetMissAtk(_source, eMissLogType.DODGE_ATTACK_DARK, ActionExecTimeList[_num].DamageNumType, ActionExecTimeList[_num].DamageNumScale);
                 return true;
             }
@@ -101,8 +110,7 @@ namespace Elements
                 _skill.CountBlindType = (eAttackType)_source.GetAbnormalStateSubValue(UnitCtrl.eAbnormalStateCategory.COUNT_BLIND);
                 if (_skill.CountBlindType == _actionDetail1)
                 {
-                    if (num < (double)_target.GetDodgeRate(_accuracy) && _actionDetail1 == eAttackType.PHYSICAL)
-                        _target.Owner.OnDodge.Call();
+                    _target.Owner.OnDodge.Call();
                     _skill.CountBlind = true;
                     _source.DecreaseCountBlind();
                     _target.SetMissAtk(_source, eMissLogType.DODGE_ATTACK_DARK, ActionExecTimeList[_num].DamageNumType, ActionExecTimeList[_num].DamageNumScale);
@@ -132,6 +140,7 @@ namespace Elements
                 return false;
             ActionExecTime actionExecTime = ActionExecTimeList[_num];
             _target.SetMissAtk(_source, eMissLogType.DODGE_ATTACK_DARK, actionExecTime.DamageNumType, actionExecTime.DamageNumScale);
+            _target.Owner.OnDodge.Call();
             return true;
         }
 
@@ -209,6 +218,7 @@ namespace Elements
           bool _isPhysicalForTarget)
         {
             bool flag = judgeIsPhysical(_actionDetail1);
+            bool everyCritical = _source.JudgeEveryAttackCritical(flag, TargetAssignment == eTargetAssignment.OWNER_SITE);
             LongWithEx num = 0;
             long num2 = AdditionalCritical;
             int num3 = 0;
@@ -270,6 +280,7 @@ namespace Elements
             double num8 = _target.Owner.ReceiveCriticalDamageRateOrMin / 100.0;
             criticalDamageRate *= Math.Max(0.5, num7 * num8);
 
+            float criticalRate = everyCritical ? 1f : BattleUtil.GetCriticalRate(num2, num3, _target.GetLevel());
             DamageData damageData = new DamageData
             {
                 TotalDamageForLogBarrier = num4,
@@ -277,8 +288,8 @@ namespace Elements
                 Target = _target,
                 Source = _source,
                 DamageType = (_isPhysicalForTarget ? DamageData.eDamageType.ATK : DamageData.eDamageType.MGC),
-                CriticalRate = BattleUtil.GetCriticalRate(num2, num3, _target.GetLevel()),
-                CriticalRateForLogBarrier = BattleUtil.GetCriticalRate(num2, num3, _target.GetLevel()),
+                CriticalRate = _isCritical ? 1f : criticalRate,
+                CriticalRateForLogBarrier = criticalRate,
                 DamegeEffectType = base.ActionExecTimeList[_num].DamageNumType,
                 DamegeNumScale = base.ActionExecTimeList[_num].DamageNumScale,
                 DefPenetrate = (_isPhysicalForTarget ? _source.PhysicalPenetrateZero : _source.MagicPenetrateZero),

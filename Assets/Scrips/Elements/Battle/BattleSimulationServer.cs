@@ -234,6 +234,7 @@ namespace Elements.Battle
         public List<PCRCaculator.UnitData> PlayerList { get; set; }
         public List<PCRCaculator.UnitData> EnemyList { get; set; }
         public bool Success { get; set; }
+        public bool SupportsBossHpByEnemyId { get; set; }
         public string Message { get; set; }
         public BattleStatsData Stats { get; set; }
         // public float RemainingTime { get; set; }
@@ -310,6 +311,58 @@ namespace Elements.Battle
         public string ErrorMessage { get; set; }
     }
 
+    // Owned by one TempData. The Unity listener runs on the main thread, where
+    // the guild selection, mastery editor and skill trees belong to the user.
+    internal sealed class SimulationEnhancements
+    {
+        internal readonly TeamEnhanceParameter Player;
+        internal readonly TeamEnhanceParameter ArenaEnemy;
+        private readonly Dictionary<int, int> talentNodes;
+        private readonly Dictionary<int, int> teamNodes;
+
+        internal SimulationEnhancements(BattleSimulationRequest request)
+        {
+            Player = Build(request.TalentSkillLevels, request.TalentSkillNodeLevels,
+                request.MasterSkillNodeLevels, request.RoleMastery, out talentNodes, out teamNodes);
+
+            if (!request.IsGuildBattle && (request.EnemyTalentSkillLevels != null ||
+                request.EnemyTalentSkillNodeLevels != null || request.EnemyMasterSkillNodeLevels != null ||
+                request.EnemyRoleMastery != null))
+            {
+                ArenaEnemy = Build(request.EnemyTalentSkillLevels, request.EnemyTalentSkillNodeLevels,
+                    request.EnemyMasterSkillNodeLevels, request.EnemyRoleMastery, out _, out _);
+            }
+        }
+
+        private static TeamEnhanceParameter Build(Dictionary<int, int> levels,
+            Dictionary<int, int> talents, Dictionary<int, int> team,
+            Dictionary<int, (int slotLevel, int enhanceLevel)> mastery,
+            out Dictionary<int, int> expandedTalents, out Dictionary<int, int> expandedTeam)
+        {
+            var result = new TeamEnhanceParameter();
+            if (levels != null) result.SetTalentLevels(levels);
+            // Passing null to UpdateRoleMasteryData would read the selected guild team.
+            if (mastery != null && mastery.Count > 0) result.UpdateRoleMasteryData(mastery);
+
+            var main = MainManager.Instance;
+            expandedTalents = TeamEnhanceParameter.ExpandTalentSkillLevels(talents, main.TalentSkillNodeDic);
+            expandedTeam = TeamEnhanceParameter.ExpandTeamSkillLevels(team, main.TeamSkillNodeDic);
+            if (expandedTalents.Count > 0)
+                result.UpdateTalentInfoData(expandedTalents, main.TalentSkillNodeDic, TeamEnhanceParameter.DataType.TalentSkill);
+            if (expandedTeam.Count > 0)
+                result.UpdateTalentInfoData(expandedTeam, main.TeamSkillNodeDic, TeamEnhanceParameter.DataType.TeamSkill);
+            return result;
+        }
+
+        internal void Describe(BattleSimulationResponse response)
+        {
+            var guild = GuildManager.Instance;
+            response.TalentLevel = guild.GetTalentLevelDescription(Player.talentLevelParameter);
+            response.TalentSkill = guild.GetFinalTalentSkillNodeDescription(talentNodes);
+            response.TeamSkill = guild.GetFinalTeamSkillNodeDescription(teamNodes);
+        }
+    }
+
     [Serializable]
     public class BattleSimulationRequest
     {
@@ -349,6 +402,7 @@ namespace Elements.Battle
         public bool IsSetMode { get; set; }
         public bool IsSemanMode { get; set; }
         public bool UseSequenceUB { get; set; }
+        public Dictionary<int, long> BossHpByEnemyId { get; set; }
         public bool IsGuildBattle { get; set; } = true;
         public bool IsSkipping { get; set; } = true;
         public int WaveGroupId { get; set; } = 0;
@@ -416,6 +470,8 @@ namespace Elements.Battle
                 IsSetMode = this.IsSetMode,
                 IsSemanMode = this.IsSemanMode,
                 UseSequenceUB = this.UseSequenceUB,
+                // This map is read-only during simulation; sharing it avoids one full copy per repeat.
+                BossHpByEnemyId = this.BossHpByEnemyId,
                 IsGuildBattle = this.IsGuildBattle,
                 IsSkipping = this.IsSkipping,
                 TalentFullInfo = this.TalentFullInfo,
@@ -913,11 +969,9 @@ namespace Elements.Battle
                                 ? BattleManager.Instance.semanubmanager.CaptureConversionSnapshot(conversion.IncludeSequence) : null,
                             BattleFrames = battleFrames,
                             CurrentSeed = currentSeed,
-                            TalentLevel = GuildManager.Instance.GetTalentLevelDescription(),
-                            TalentSkill = GuildManager.Instance.GetFinalTalentSkillNodeDescription(),
-                            TeamSkill = GuildManager.Instance.GetFinalTeamSkillNodeDescription(),
                             Result = battleResult
                         };
+                        MyGameCtrl.Instance.tempData.RequestEnhancements.Describe(task.Result);
 
                         if (task.Request.IsGuildBattle && task.Request.IsSemanMode)
                         {

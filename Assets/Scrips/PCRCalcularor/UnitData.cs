@@ -77,7 +77,7 @@ namespace PCRCaculator
         public string unitName;
         public PositionType unitPositionType;
         public List<BaseData> raritydatas = new List<BaseData>();
-        public List<BaseData> ratitydatas_rate = new List<BaseData>();
+        public List<double[]> ratitydatas_rate = new List<double[]>();
         public int unit_material_id { get => (unitId - 100001) / 100 + 31000; }//这个材质id暂时没用
         public UnitRankData rankData;
         public UnitDetailData detailData;
@@ -127,7 +127,7 @@ namespace PCRCaculator
         }
 
         public UnitRarityData() { }
-        public UnitRarityData(int id, List<BaseData> d1, List<BaseData> d2, UnitRankData unitRankData, UnitDetailData detailData, UnitSkillData skillData)
+        public UnitRarityData(int id, List<BaseData> d1, List<double[]> d2, UnitRankData unitRankData, UnitDetailData detailData, UnitSkillData skillData)
         {
             unitId = id;
             raritydatas = d1;
@@ -190,6 +190,27 @@ namespace PCRCaculator
         /// <param name="a">玩家可更改的数据</param>
         /// <param name="usedic_save">使用的数据集，默认用当前数据集，选是用最近的存档数据</param>
         /// <returns>全部详细数据</returns>
+        private BaseData CalcBaseParameters(int rarity, int level, int rank, BaseData bonus)
+        {
+            var initial = raritydatas[rarity - 1];
+            var growth = ratitydatas_rate[rarity - 1];
+            var promotion = rank > 1 ? rankData.datas[rank - 2] : null;
+            var result = new BaseData();
+            for (int i = 0; i < result.dataint.Length; i++)
+            {
+                var type = (eParamType)(i + 1);
+                double value = initial.dataint[i] / 100d + level * growth[i]
+                    + (promotion?.dataint[i] ?? 0) / 100d;
+                if (type >= eParamType.HP && type <= eParamType.PHYSICAL_CRITICAL)
+                    value += rank * growth[i];
+                value += (bonus?.dataint[i] ?? 0) / 100d;
+                long whole = (long)value;
+                if (Elements.BattleUtil.LessThanOrApproximately(whole + 0.5, value)) whole++;
+                result.SetWholeParameter(type, whole);
+            }
+            return result;
+        }
+
         public BaseData GetBaseData(UnitData a, bool usedic_save = false, bool jjc_otherside = false)
         {
             try
@@ -209,17 +230,10 @@ namespace PCRCaculator
                     a.rank = 1 + rankData.datas.Count;
                 }
 
-                BaseData result = new BaseData();
-
-                BaseData d1 = raritydatas[a.rarity - 1] + (a.level + a.rank) * ratitydatas_rate[a.rarity - 1];//计算等级与星级、rank
-                if (a.rank >= 2)
-                {
-                    d1 += rankData.datas[a.rank - 2];
-                }
-
-                result += BaseData.Round(d1);
-
-                d1 = new BaseData();
+                MainManager.Instance.Rbs.TryGetValue(a.unitId, out var bonuses);
+                var rankBonus = bonuses != null && bonuses.TryGetValue(a.rank, out var row) ? row.GetBaseData() : null;
+                BaseData result = CalcBaseParameters(a.rarity, a.level, a.rank, rankBonus);
+                BaseData d1 = new BaseData();
                 if (unitId < 200000)
                 {
                     for (int i = 0; i < 6; i++)//计算装备属性
@@ -289,74 +303,43 @@ namespace PCRCaculator
                 result += BaseData.Round(d1);
 
 
-                d1 = MainManager.Instance.Rbs.TryGetValue(a.unitId, out var val) ? val.TryGetValue(a.rank, out var val2) ? val2.GetBaseData() : new BaseData() : new BaseData();
-
-                result += BaseData.Round(d1);
-
-                var temp = result;
-
-                var ex_param = new BaseData();
-                for (int i = 0; i < 3; ++i)
+                var exParam = new BaseData();
+                for (int slot = 0; slot < 3; ++slot)
                 {
-                    if (a.exEquip[i] == 0) continue;
-                    var equip = MainManager.Instance.UnitExEquips[a.unitId][i][a.exEquip[i]];
+                    if (a.exEquip[slot] == 0) continue;
+                    var equip = MainManager.Instance.UnitExEquips[a.unitId][slot][a.exEquip[slot]];
                     var def = equip.GetDefaultBaseData();
                     var max = equip.GetMaxBaseData();
+                    var levelRatio = equip.levelMax > 0 ? (double)a.exEquipLevel[slot] / equip.levelMax : 0.0;
+                    var types = equip.status.Keys.ToArray();
+                    int[] subs = null;
+                    a.exEquipSubs?.TryGetValue(slot, out subs);
 
-                    for (int j = 0; j < 17; ++j)
+                    for (int j = 0; j < exParam.dataint.Length; ++j)
                     {
-                        var isRateParam = ExtraEquipDefine.IsRateParam((eParamType)(j + 1));
-                        var d = def.dataint[j] / 100.0;
-                        var m = max.dataint[j] / 100.0;
-
-                        // 处理status加成
-                        if (equip.status.Count > 0)
+                        var type = (eParamType)(j + 1);
+                        var initialValue = def.dataint[j] / 100.0;
+                        var maxValue = max.dataint[j] / 100.0;
+                        long value = (long)Math.Ceiling(initialValue + (maxValue - initialValue) * levelRatio);
+                        for (int k = 0; subs != null && k < 8 && k + 1 < subs.Length; k += 2)
                         {
-                            for (int k = 0; k < 4; ++k)
+                            int statusIndex = subs[k];
+                            int statusLevel = subs[k + 1];
+                            if (statusIndex >= 0 && statusIndex < types.Length && types[statusIndex] == type &&
+                                statusLevel >= 0 && statusLevel < equip.status[type].Length)
                             {
-                                int statusIndex = a.exEquipSubs[i][k * 2];
-                                int statusLevel = a.exEquipSubs[i][k * 2 + 1];
-                                var paramTypes = new List<eParamType>(equip.status.Keys);
-
-                                if (statusIndex < 0 || statusIndex >= paramTypes.Count ||
-                                    statusLevel < 0 || statusLevel >= equip.status[paramTypes[statusIndex]].Length)
-                                {
-                                    continue;
-                                }
-
-                                if (paramTypes[statusIndex] == (eParamType)(j + 1))
-                                {
-                                    var present2 = equip.status[paramTypes[statusIndex]][statusLevel];
-                                    if (isRateParam)
-                                    {
-                                        ex_param.dataint[j] += (int)Math.Ceiling((double)temp.dataint[j] * present2 / 1000000.0) * 100;
-                                    }
-                                    else
-                                    {
-                                        ex_param.dataint[j] += present2 * 100;
-                                    }
-                                }
+                                value += equip.status[type][statusLevel];
                             }
                         }
 
-                        // 处理基础加成
-                        var present = isRateParam ?
-                            (equip.levelMax > 0 ? Math.Ceiling(d + (m - d) * ((double)a.exEquipLevel[i] / equip.levelMax)) : Math.Ceiling(d)) :
-                            (int)(equip.levelMax > 0 ? Math.Ceiling(d + (m - d) * ((double)a.exEquipLevel[i] / equip.levelMax)) : Math.Ceiling(d));
-
-                        if (isRateParam)
-                        {
-                            ex_param.dataint[j] += (int)Math.Ceiling((double)temp.dataint[j] * present / 1000000.0) * 100;
-                        }
-                        else
-                        {
-                            ex_param.dataint[j] += (int)present * 100;
-                        }
+                        // Combine this slot's rates before rounding its contribution.
+                        long bonus = ExtraEquipDefine.IsRateParam(type)
+                            ? BaseData.DivideRoundingUp(result.dataint[j] * value, 1_000_000)
+                            : value;
+                        exParam.dataint[j] += bonus * 100;
                     }
                 }
-                temp += ex_param;
-                // ex slot
-                return temp;
+                return result + exParam;
             }
 #if UNITY_EDITOR
             catch(NotImplementedException e)
@@ -511,9 +494,9 @@ namespace PCRCaculator
                 s1.Add(a.ToString());
             }
             List<string> s2 = new List<string>();
-            foreach (BaseData b in ratitydatas_rate)
+            foreach (var growth in ratitydatas_rate)
             {
-                s2.Add(b.ToString());
+                s2.Add(JsonConvert.SerializeObject(growth));
             }
             string[] da = new string[7]
             {
@@ -559,17 +542,8 @@ namespace PCRCaculator
             while (MainManager.Instance.Rbs.ContainsKey(unitId) && MainManager.Instance.Rbs[unitId].ContainsKey(rank - 1))
                 --rank;
 
-            BaseData result = new BaseData();
-
-            BaseData d1 = raritydatas[a.rarity - 1] + (a.level + rank) * ratitydatas_rate[a.rarity - 1];//计算等级与星级、rank
-
-            if (rank >= 2)
-            {
-                d1 += rankData.datas[rank - 2];
-            }
-
-            result += BaseData.Round(d1);
-
+            BaseData result = CalcBaseParameters(a.rarity, a.level, rank, null);
+            BaseData d1;
             if (unitId < 200000 && (!MainManager.Instance.Rbs.ContainsKey(unitId) || !MainManager.Instance.Rbs[unitId].ContainsKey(rank)))
             {
                 d1 = new BaseData();
@@ -2252,7 +2226,20 @@ namespace PCRCaculator
         public long[] dataint;//数据为*100后的整数，计算升级数据等时用整数计算避免浮点数误差累积。(用decimal不就好了）
         public long realhp = 0;
         [JsonIgnore]
-        public long RealHp => realhp == 0 ? Mathf.RoundToInt(Hp) : realhp;
+        public long RealHp => realhp == 0 ? GetRoundedParameter(eParamType.HP) : realhp;
+
+        internal void SetWholeParameter(eParamType type, long value) => dataint[(int)type - 1] = checked(value * 100);
+
+        internal long GetTruncatedParameter(eParamType type) => dataint[(int)type - 1] / 100;
+
+        internal long GetRoundedParameter(eParamType type)
+        {
+            long whole = Math.DivRem(dataint[(int)type - 1], 100, out long fraction);
+            long distance = Math.Abs(fraction);
+            return distance > 50 || (distance == 50 && (whole & 1) != 0)
+                ? whole + Math.Sign(fraction)
+                : whole;
+        }
         [JsonIgnore]
         public float Hp
         {
@@ -2310,12 +2297,16 @@ namespace PCRCaculator
             double k, double l, double m, double n,
             double o, double p, double q)
         {
-            dataint = new long[17] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-            Hp = (float)a; Atk = (float)b; Def = (float)c; Magic_str = (float)d; Magic_def = (float)e; Physical_critical = (float)f;
-            Magic_critical = (float)g; Dodge = (float)h; Life_steal = (float)i; Wave_hp_recovery = (float)j;
-            Wave_energy_recovery = (float)k; Physical_penetrate = (float)l; Magic_penetrate = (float)m; Energy_recovery_rate = (float)n;
-            Hp_recovery_rate = (float)o; Enerey_reduce_rate = (float)p; Accuracy = (float)q;
+            dataint = new long[17]
+            {
+                ToHundredths(a), ToHundredths(b), ToHundredths(c), ToHundredths(d), ToHundredths(e),
+                ToHundredths(f), ToHundredths(g), ToHundredths(h), ToHundredths(i), ToHundredths(j),
+                ToHundredths(k), ToHundredths(l), ToHundredths(m), ToHundredths(n), ToHundredths(o),
+                ToHundredths(p), ToHundredths(q)
+            };
         }
+        private static long ToHundredths(double value) => (long)Math.Round(value * 100.0);
+
         /*public BaseData(int[] data)
         {
             dataint = data;
@@ -2448,24 +2439,22 @@ namespace PCRCaculator
         {
             for (int i = 1; i < a.dataint.Length; i++)
             {
-                a.dataint[i] = 100 * Mathf.CeilToInt(a.dataint[i] / 100.0f);
+                a.dataint[i] = 100 * DivideRoundingUp(a.dataint[i], 100);
             }
             return a;
         }
-        private static int round(float _f)
+        internal static long DivideRoundingUp(long value, long divisor)
         {
-            if (_f - (float)(int)_f >= 0.5f || Mathf.Approximately((float)(int)_f + 0.5f, _f))
-            {
-                return (int)_f + 1;
-            }
-            return (int)_f;
+            long quotient = Math.DivRem(value, divisor, out long remainder);
+            return quotient + (remainder > 0 ? 1 : 0);
         }
 
         public static BaseData Round(BaseData a)
         {
             for (int i = 0; i < a.dataint.Length; i++)
             {
-                a.dataint[i] = 100 * round(a.dataint[i] / 100.0f);
+                long whole = Math.DivRem(a.dataint[i], 100, out long fraction);
+                a.dataint[i] = 100 * (whole + (fraction >= 50 ? 1 : 0));
             }
             return a;
         }

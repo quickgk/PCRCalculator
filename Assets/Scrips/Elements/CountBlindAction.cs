@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.CountBlindAction
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using Elements.Battle;
 using PCRCaculator.Guild;
 
@@ -30,10 +24,10 @@ namespace Elements
       ValueDictionary _valueDictionary)
     {
       base.ExecAction(_source, _target, _num, _sourceActionController, _skill, _starttime, _enabledChildAction, _valueDictionary);
-            double pp = BattleUtil.GetDodgeByLevelDiff(_skill.Level, _target);
+            float pp = BattleUtil.GetDodgeByLevelDiff(_skill.Level, _target);
 
             var randomData = new RandomData(_source, _target.Owner, ActionId, 19, (float)pp);
-            if (BattleManager.Random(0.0f, 1f, ref randomData) <= (double) BattleUtil.GetDodgeByLevelDiff(_skill.Level, _target))
+            if (BattleUtil.LessThanOrApproximately(BattleManager.Random(0.0f, 1f, ref randomData), pp))
       {
         AppendIsAlreadyExeced(_target.Owner, _num);
         switch ((eCountBlindType)(float)_valueDictionary[eValueNumber.VALUE_1])

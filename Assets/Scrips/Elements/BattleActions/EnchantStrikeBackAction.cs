@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.EnchantStrikeBackAction
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using Cute;
 using UnityEngine;
 
@@ -120,7 +114,7 @@ namespace Elements
                 count = 5;
             else if (_source.UnitId == 114501) // 圣电
                 count = 5;
-            int number = Mathf.Min((int)_valueDictionary[eValueNumber.VALUE_3], count - strikeBackDataSet.DataList.Count);
+            int number = Mathf.Min(BattleUtil.DoubleToInt(_valueDictionary[eValueNumber.VALUE_3]), count - strikeBackDataSet.DataList.Count);
             //effectController.AddEffect(number);
             for (int index = 0; index < number; ++index)
             {

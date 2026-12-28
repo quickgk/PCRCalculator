@@ -1,10 +1,4 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Elements.AttackAction
-// Assembly: Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 81CDCA9F-D99D-4BB7-B092-3FE4B4616CF6
-// Assembly location: D:\PCRCalculator\解包数据\逆向dll\Assembly-CSharp.dll
-
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using Elements.Battle;
@@ -38,7 +32,7 @@ namespace Elements
                 Debugger.Break();
             }*/
             if (ActionDetail3 != 0)
-                EnergyChargeMultiple = 1f - ActionDetail3 / 100f;
+                EnergyChargeMultiple = 1d - ActionDetail3 / 100d;
             _target.IncrementUbAttackHitCount();
             eAttackType actionDetail1 = (eAttackType)ActionDetail1;
             if (_num == 0)
@@ -88,7 +82,7 @@ namespace Elements
             }
 
             var x = (double)_valueDictionary[eValueNumber.VALUE_5];
-            bool _isCritical = x < 0 || x == _num + 1;
+            bool _isCritical = x < 0 || BattleUtil.Approximately(x, _num + 1d);
             bool isPhysicalForTarget = judgeIsPhysical(actionDetail1);
             eDecideTargetAtkType actionDetail2 = (eDecideTargetAtkType)base.ActionDetail2;
             if (actionDetail2 == eDecideTargetAtkType.TARGET_LOWER_DEF_TYPE)
@@ -109,51 +103,50 @@ namespace Elements
                 List<CriticalData> criticalDataList = new List<CriticalData>();
                 for (int index = 0; index < ActionExecTimeList.Count; ++index)
                 {
-                    double criticalRate = damageData.CriticalRate;
-                    if ((double)x == index + 1 || x < 0)
-                    {
-                        criticalRate = 1f;
-                    }
+                    bool guaranteedCritical = BattleUtil.GuaranteedCriticalSegment(x, index);
+                    float criticalRate = guaranteedCritical ? 1f : damageData.CriticalRateForLogBarrier;
 
                     CriticalData criticalData = new CriticalData();
                     var data = new RandomData(_source, _target.Owner, ActionId, 1, criticalRate,
                         damageData.CriticalDamageRate);
-                    double num2 = BattleManager.Random(0.0f, 1f,
+                    float num2 = BattleManager.Random(0.0f, 1f,
                         ref data);
-
+                    bool criticalRandomOverridden = false;
 
                     if (MyGameCtrl.Instance.tempData.isGuildBattle && (MyGameCtrl.Instance.tempData.randomData.ForceNoCritical_player && _target.Owner.IsOther || MyGameCtrl.Instance.tempData.randomData.ForceNoCritical_enemy && !_target.Owner.IsOther))
+                    {
                         num2 = 1;
+                        criticalRandomOverridden = true;
+                    }
                     if (MyGameCtrl.Instance.tempData.isGuildBattle && MyGameCtrl.Instance.tempData.randomData.ForceCritical_player && _target.Owner.IsOther)
+                    {
                         num2 = 0;
+                        criticalRandomOverridden = true;
+                    }
                     //start add
                     if (MyGameCtrl.Instance.tempData.isGuildBattle && MyGameCtrl.Instance.tempData.randomData.TryJudgeRandomSpecialSetting(damageData.Source, _target.Owner, _skill, eActionType.ATTACK, BattleHeaderController.CurrentFrameCount, out float fix))
                     {
                         num2 = fix;
+                        criticalRandomOverridden = true;
                     }
 
                     criticalData.ExpectedDamageForEnergyCalc = criticalData.ExpectedDamage = BattleUtil.DoubleToLong(damageData.TotalDamageForLogBarrier * ActionExecTimeList[index].Weight / ActionWeightSum);
 
-                    //if (num2 <= criticalRate && damageData.CriticalDamageRate != 0.0)
-                    if (_valueDictionary[eValueNumber.VALUE_5] == (double)(index + 1))
+                    if (guaranteedCritical)
                     {
                         criticalData.critVar = 1.0;
                         criticalData.IsCritical = true;
                     }
-                    else if (damageData.CriticalDamageRate != 0.0 && damageData.CriticalRateForLogBarrier != 0f)
+                    else if (BattleUtil.HasCriticalMultiplier(damageData.CriticalDamageRate))
                     {
-                        if (num2 <= criticalRate)
-                            criticalData.IsCritical = true;
-                        criticalData.critVar = DoubleWithEx.Binomial(criticalRate, criticalData.IsCritical,
-#if !DONT_USE_EX
-                            $"rnd:{data.id}:{(int)(criticalRate * 1000)}",
-#else
-                            null,
-#endif
-                            data.id);
+                        criticalData.IsCritical = BattleUtil.IsCritical(num2, criticalRate, criticalRandomOverridden);
+                        criticalData.critVar = BattleUtil.CriticalVariable(criticalRate, criticalData.IsCritical,
+                            criticalRandomOverridden, data.id);
                     }
                     else
+                    {
                         criticalData.critVar = 0.0;
+                    }
 
                     criticalData.ExpectedDamage = BattleUtil.DoubleToLong((DoubleWithEx)criticalData.ExpectedDamage * (1 + criticalData.critVar * (2.0 * damageData.CriticalDamageRate - 1)));
 
@@ -242,7 +235,6 @@ namespace Elements
                 TotalDamageDictionary.Add(_target, num1);
             }
 
-            if (_isCritical) damageData.CriticalRate = 1f;
 
             damageData.critVar = CriticalDataDictionary[_target][_num].critVar;
             damageData.IsLogBarrierCritical = CriticalDataDictionary[_target][_num].IsCritical;

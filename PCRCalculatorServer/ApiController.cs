@@ -122,7 +122,6 @@ namespace PCRCalculatorServer
             OnceResultData onceResult = null;
             if (request.NeedOnceResult)
             {
-                var BattleResult = GuildCalculator.Instance.BattleResult;
                 List<string> errorList = new List<string>();
                 List<List<float>> ubExecTime = GuildCalculator.Instance.CreateUBExecTimeData();
                 var scheduledUb = MyGameCtrl.Instance.tempData.UBExecTimeList;
@@ -134,10 +133,12 @@ namespace PCRCalculatorServer
                             errorList.Add(MyGameCtrl.Instance.playerUnitCtrl[i].UnitName + "的某个UB释放失败！");
                     }
                 }
-                var currentFrame = BattleHeaderController.CurrentFrameCount;
-                int additionalTime = BattleResult == eBattleResult.WIN ? 20 : 0;
-                var backTime = Mathf.CeilToInt((MyGameCtrl.Instance.tempData.SettingData.limitTime * 60 - currentFrame) / 60.0f) + additionalTime;
-                string prefix = BattleResult == eBattleResult.WIN ? "返" : "剩";
+                // Non-guild simulations have no SettingData. Use the actual battle
+                // clock and award carry time only against a clan battle boss.
+                bool clanBoss = request.IsGuildBattle && request.GuildEnemyList?.Count > 0 &&
+                    GuildManager.Instance.IsGuildBossId(request.GuildEnemyList[0]);
+                int backTime = GuildCalculator.ResultSeconds(battleResult, BattleManager.Instance.BattleLeftTime, clanBoss);
+                string prefix = clanBoss && battleResult == eBattleResult.WIN ? "返" : "剩";
                 onceResult = new OnceResultData
                 {
                     id = 0,
@@ -148,7 +149,7 @@ namespace PCRCalculatorServer
                     backTime = backTime,
                     backTimeText = $"{prefix}{backTime}s",
                     warnings = errorList,
-                    BattleResult = BattleResult,
+                    BattleResult = battleResult,
                 };
             }
 
@@ -157,14 +158,12 @@ namespace PCRCalculatorServer
                 PlayerList = playerList,
                 EnemyList = enemyList,
                 Success = true,
+                SupportsBossHpByEnemyId = true,
                 Message = "战斗模拟完成",
                 Stats = request.CalcStats != 0 || battleStats.NeedsActionProgressSnapshots()
                     ? battleStats.ToBattleStatsData() : null,
                 BattleFrames = battleFrames,
                 CurrentSeed = currentSeed,
-                TalentLevel = isOptimization ? null : GuildManager.Instance.GetTalentLevelDescription(),
-                TalentSkill = isOptimization ? null : GuildManager.Instance.GetFinalTalentSkillNodeDescription(),
-                TeamSkill = isOptimization ? null : GuildManager.Instance.GetFinalTeamSkillNodeDescription(),
                 Result = battleResult,
                 OnceResult = onceResult,
                 OptimizationFitness = GetOptimizationFitness(request),
@@ -174,6 +173,8 @@ namespace PCRCalculatorServer
                 SemanticUbConversion = request.SemanticUbConversion is { } conversion
                     ? BattleManager.Instance.semanubmanager.CaptureConversionSnapshot(conversion.IncludeSequence) : null
             };
+            if (!isOptimization)
+                MyGameCtrl.Instance.tempData.RequestEnhancements.Describe(res);
             if (request.IsGuildBattle && request.IsSemanMode)
             {
                 res.SemanUBNum = BattleManager.Instance.semanubmanager.UBNums;
@@ -336,6 +337,7 @@ namespace PCRCalculatorServer
                     PlayerList = first.PlayerList,
                     EnemyList = first.EnemyList,
                     Success = allSuccess,
+                    SupportsBossHpByEnemyId = first.SupportsBossHpByEnemyId,
                     Message = allSuccess ? $"战斗模拟完成（重复 {runs.Count} 次）" : (errors.Count > 0 ? string.Join(" | ", errors) : "部分重复模拟失败。"),
                     Stats = first.Stats,
                     BattleFrames = first.BattleFrames,
