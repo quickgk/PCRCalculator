@@ -48,6 +48,8 @@ namespace Elements
 
         protected BattleManager battleManager { get; set; }
 
+        public List<long> UbFollowUpDamage { get; } = new List<long>();
+
         public int UbAttackHitCount { get; set; }
 
         public bool PassiveUbIsMagic { get; set; }
@@ -202,10 +204,20 @@ namespace Elements
 
         public bool JudgeShowTotalDamage() => UbAttackHitCount >= 2 && TotalDamage != 0;
 
+#if UNITY_5_3_OR_NEWER
+        public void ShowFollowUpDamage(UnitCtrl _sourceUnit)
+        {
+            foreach (long damage in UbFollowUpDamage)
+                Owner.UIManager.SetDamageNumber(GetPosition(), damage,
+                    PassiveUbIsMagic ? eDamageType.MGC : eDamageType.ATK, PCRCaculator.Battle.eDamageEffectType.NORMAL);
+        }
+#endif
+
         public void ResetTotalDamage()
         {
             TotalDamage = 0;
             UbAttackHitCount = 0;
+            UbFollowUpDamage.Clear();
         }
 
         public virtual void SetBuffDebuff(
@@ -214,7 +226,8 @@ namespace Elements
           UnitCtrl.BuffParamKind _kind,
           UnitCtrl _source,
           BattleLogIntreface _battleLog,
-          bool _additional)
+          bool _additional,
+          UnitCtrl _displaySource = null)
         {
             if (!_enable)
                 _value = _value * -1;
@@ -247,7 +260,7 @@ namespace Elements
                         owner3.Def = (owner3.Def) + _value;
                         owner3.DefForDamagedEnergy = (owner3.DefForDamagedEnergy + _value);
 #if !REDUCE_ANALYSE
-                        string des = (_source==null?"???":_source.UnitName) + "的技能" + (_enable?"开始":"结束") + "变更" + _value;
+                        string des = ((_displaySource ?? _source)?.UnitName ?? "???") + "的技能" + (_enable?"开始":"结束") + "变更" + _value;
                         Owner.NoSkipOnBaseValueChanged?.Invoke(Owner.UnitId, 1, owner3.Def, BattleHeaderController.CurrentFrameCount,des);
 #endif
                         break;
@@ -260,7 +273,7 @@ namespace Elements
                         owner5.MagicDef = (owner5.MagicDef + _value);
                         owner5.MagicDefForDamagedEnergy = (owner5.MagicDefForDamagedEnergy + _value);
 #if !REDUCE_ANALYSE
-                        string des2 = (_source == null ? "???" : _source.UnitName) + "的技能" + (_enable ? "开始" : "结束") + "变更" + _value;
+                        string des2 = ((_displaySource ?? _source)?.UnitName ?? "???") + "的技能" + (_enable ? "开始" : "结束") + "变更" + _value;
                         Owner.NoSkipOnBaseValueChanged?.Invoke(Owner.UnitId, 2, owner5.MagicDef, BattleHeaderController.CurrentFrameCount, des2);
 #endif
                         break;
@@ -455,7 +468,7 @@ namespace Elements
             debuffResistIdDictionary.AddIfNoContains(_resistId, new Dictionary<UnitCtrl.BuffParamKind, int>());
             if (_resistId != 0)
             {
-                ResistVariationData resistVariationData = StaticAilmentData.resistVariationDataDic[_resistId];
+                var resistVariationData = MainManager.Instance.databaseCache.resistVariationData.Get(_resistId);
                 for (int i = 0; i < 4; i++)
                 {
                     debuffResistIdDictionary[_resistId][(UnitCtrl.BuffParamKind)(i + 1)] = resistVariationData.DebuffDecrement[i];

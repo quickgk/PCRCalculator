@@ -6,7 +6,7 @@ namespace Elements
 {
   public class MasterEnemyParameter : AbstractMasterData
   {
-    public const string TABLE_NAME = "enemy_parameter";
+    public const string TABLE_NAME = "v1_2cf4135fc8d047c351a21c589f16a2f0f234fa3073b752e7c5b6e4c2ab22feb5";
     //private MasterEnemyDatabase _db;
     private Dictionary<int, EnemyParameter> _lazyPrimaryKeyDictionary;
 
@@ -117,7 +117,7 @@ namespace Elements
       protected int _level;
       protected int _rarity;
       protected int _promotion_level;
-      protected int _hp;
+      protected long _hp;
       protected int _atk;
       protected int _magic_str;
       protected int _def;
@@ -165,7 +165,7 @@ namespace Elements
 
       public int promotion_level => _promotion_level;
 
-      public int hp => _hp;
+      public long hp => _hp;
 
       public int atk => _atk;
 
@@ -242,7 +242,7 @@ namespace Elements
         int level = 0,
         int rarity = 0,
         int promotion_level = 0,
-        int hp = 0,
+        long hp = 0,
         int atk = 0,
         int magic_str = 0,
         int def = 0,

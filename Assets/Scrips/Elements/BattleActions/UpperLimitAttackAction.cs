@@ -22,34 +22,61 @@ namespace Elements
             eAttackType actionDetail1 = (eAttackType)ActionDetail1;
             if (!HitOnceDic.ContainsKey(_target))
                 HitOnceDic.Add(_target, false);
-            bool flag = judgeMiss(_target, _source, _num, _sourceActionController, _skill, _starttime, _enabledChildAction, actionDetail1);
-            if (flag && base.battleManager.DodgeTPRecoverRatio == 0f)
+            bool flag = judgeMiss(_target, _source, _num, _skill, actionDetail1);
+            if (flag && BattleUtil.Approximately(battleManager.DodgeTPRecoverRatio, 0d))
             {
                 return;
             }
-            //if (judgeMiss(_target, _source, _num, _sourceActionController, _skill, _starttime, _enabledChildAction, actionDetail1))
-            //    return;
-            //DamageData damageData = createDamageData(_source, _target, _num, _valueDictionary, actionDetail1, false, _skill, eActionType.UPPER_LIMIT_ATTACK);
             DamageData damageData = createDamageData(_source, _target, _num, _valueDictionary, actionDetail1, _isCritical: false, _skill, eActionType.UPPER_LIMIT_ATTACK, judgeIsPhysical(actionDetail1));
-            Func<int, double, int> upperLimitFunc = delegate (int _damage, double _criticalRate)
+#if DONT_USE_EX
+            Func<long, double, long> upperLimitFunc = delegate (long _damage, double _criticalRate)
             {
                 double num = base.ActionExecTimeList[_num].Weight / base.ActionWeightSum;
-                _damage = (int)((double)_damage / num / _criticalRate);
-                int actionDetail2 = base.ActionDetail2;
-                int actionDetail3 = base.ActionDetail3;
+                _damage = BattleUtil.DoubleToLong(_damage / num / _criticalRate);
+                long actionDetail2 = base.ActionDetail2;
+                long actionDetail3 = base.ActionDetail3;
                 if (_damage > actionDetail3)
                 {
-                    _damage = (int)(actionDetail2 + (actionDetail3 - actionDetail2) / _valueDictionary[eValueNumber.VALUE_5] + (_damage - actionDetail3) / _valueDictionary[eValueNumber.VALUE_6]);
+                    _damage = BattleUtil.DoubleToLong(actionDetail2 + (double)(actionDetail3 - actionDetail2) / (double)_valueDictionary[eValueNumber.VALUE_5] + (double)(_damage - actionDetail3) / (double)_valueDictionary[eValueNumber.VALUE_6]);
                 }
                 else if (_damage > actionDetail2)
                 {
-                    _damage = (int)(actionDetail2 + (_damage - actionDetail2) / _valueDictionary[eValueNumber.VALUE_5]);
+                    _damage = BattleUtil.DoubleToLong(actionDetail2 + (double)(_damage - actionDetail2) / (double)_valueDictionary[eValueNumber.VALUE_5]);
                 }
-                return (int)(_criticalRate * Mathf.Min(_damage, (int)_valueDictionary[eValueNumber.VALUE_7]) * num);
+                return BattleUtil.DoubleToLong(_criticalRate * Math.Min(_damage, BattleUtil.DoubleToLong((double)_valueDictionary[eValueNumber.VALUE_7])) * num);
             };
+#else
+            Func<LongWithEx, DoubleWithEx, LongWithEx> upperLimitFunc = (damage, criticalRate) =>
+            {
+                double weight = ActionExecTimeList[_num].Weight / ActionWeightSum;
+                var raw = BattleUtil.DoubleToLong((DoubleWithEx)damage / weight / criticalRate);
+                long first = ActionDetail2, second = ActionDetail3;
+                var aboveFirst = raw.Above(first);
+                var aboveSecond = raw.Above(second);
+                var limited = raw;
+                if (!aboveFirst.StrictlyEquals(0d) || !aboveSecond.StrictlyEquals(0d))
+                {
+                    var divisor = _valueDictionary[eValueNumber.VALUE_5];
+                    var middle = (double)first + (DoubleWithEx)(raw - (LongWithEx)first) / divisor;
+                    limited = LongWithEx.SelectCritical(aboveFirst, BattleUtil.DoubleToLong(middle), raw);
+                    if (!aboveSecond.StrictlyEquals(0d))
+                    {
+                        var high = (double)first + (double)(second - first) / divisor
+                            + (DoubleWithEx)(raw - (LongWithEx)second) / _valueDictionary[eValueNumber.VALUE_6];
+                        limited = LongWithEx.SelectCritical(aboveSecond, BattleUtil.DoubleToLong(high), limited);
+                    }
+                }
+                var limit = BattleUtil.DoubleToLong(_valueDictionary[eValueNumber.VALUE_7]);
+                return BattleUtil.DoubleToLong(criticalRate * (DoubleWithEx)limited.MinWith(limit) * weight);
+            };
+#endif
             if (flag)
             {
-                _target.Owner.RecoverDodgeTP(damageData.DamageType, (long)damageData.Damage, damageData.ActionType, false, (long)damageData.LogBarrierExpectedDamage, (long)damageData.TotalDamageForLogBarrier, damageData.Source, damageData.IgnoreDef, damageData.Target, damageData.DefPenetrate, upperLimitFunc, _skill, EnergyChargeMultiple);
+                _target.Owner.RecoverDodgeTP(damageData.DamageType, damageData.Damage,
+                    damageData.ActionType, damageData.TargetIncludeMyTeam, damageData.LogBarrierExpectedDamageForEnergyCalc,
+                    damageData.TotalDamageForLogBarrier, damageData.LogBarrierExpectedIsNoDamageByResist,
+                    damageData.Source, damageData.IgnoreDef, damageData.Target, damageData.DefPenetrate, upperLimitFunc, _skill, EnergyChargeMultiple,
+                    false, this);
                 return;
             }
             /*if (_target.Owner.SetDamage(damageData, true, ActionId, OnDamageHit, _skill: _skill, _onDefeat: OnDefeatEnemy, _damageWeight: ActionExecTimeList[_num].Weight, _damageWeightSum: ActionWeightSum, _upperLimitFunc: (_damage, _criticalRate) =>
@@ -77,11 +104,11 @@ namespace Elements
             //_target.ShowHitEffect(_source.WeaponSeType, _skill, _source.IsLeftDir);
         }
 
-        public override void SetLevel(float _level)
+        public override void SetLevel(int _level)
         {
             base.SetLevel(_level);
-            Value[eValueNumber.VALUE_1] = (float)(MasterData.action_value_1 + MasterData.action_value_2 * _level);
-            Value[eValueNumber.VALUE_3] = (float)(MasterData.action_value_3 + MasterData.action_value_4 * _level);
+            Value[eValueNumber.VALUE_1] = MasterData.action_value_1 + MasterData.action_value_2 * _level;
+            Value[eValueNumber.VALUE_3] = MasterData.action_value_3 + MasterData.action_value_4 * _level;
         }
     }
 }

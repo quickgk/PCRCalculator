@@ -121,6 +121,10 @@ namespace PCRCaculator.Battle
         public void Awake()
         {
             Instance = this;
+            AbromalStateIconController.InitializeStatusIconIdSet(buffDebuffIcons);
+#if UNITY_5_3_OR_NEWER
+            BuffIconAtlasUpdater.ApplyTo(this);
+#endif
             /*if (MainManager.Instance.UseNewBattleSystem)
             {
                 NewManager.SetActive(true);
@@ -131,6 +135,12 @@ namespace PCRCaculator.Battle
             }*/
 
         }
+        private void OnDestroy()
+        {
+            if (Instance == this)
+                AbromalStateIconController.StaticRelease();
+        }
+
         public void Start()
         {
             m_LastUpdateShowTime = Time.realtimeSinceStartup;
@@ -782,17 +792,11 @@ namespace PCRCaculator.Battle
         }
         public Sprite GetAbnormalIconSprite(eStateIconType stateIconType)
         {
-            int index;
-            try
-            {
-                index = int.Parse(stateIconType.GetDescription());
-                return buffDebuffIcons[index];
-            }
-            catch
-            {
-                LogMessage("未设置" + stateIconType.GetDescription() + "的技能图标！", eLogMessageType.ERROR, false);
-            }
-            return buffDebuffIcons[0];
+            if (buffDebuffIcons.Count == 0) return null;
+            if (!int.TryParse(stateIconType.GetDescription(), out int index))
+                index = (int)stateIconType;
+            return index >= 0 && index < buffDebuffIcons.Count && buffDebuffIcons[index] != null
+                ? buffDebuffIcons[index] : buffDebuffIcons[0];
         }
         public void SetDamageNumber(Vector3 pos, long value, eDamageType damageType, eDamageEffectType effectType, bool isCritical = false, bool isTotal = false)
         {
@@ -832,7 +836,7 @@ namespace PCRCaculator.Battle
             }
             SetPrefabNumber(pos + numberPosFix, numbers, head, scale);
         }
-        public void SetHealNumber(Vector3 pos, int value, float scale = 1)
+        public void SetHealNumber(Vector3 pos, long value, float scale = 1)
         {
             string valuestr = value.ToString();
             List<Sprite> numbers = new List<Sprite>();
@@ -845,14 +849,14 @@ namespace PCRCaculator.Battle
             }
             SetPrefabNumber(pos + numberPosFix, numbers, null, scale);
         }
-        public void SetEnergyNumber(Vector3 pos, int value, float scale = 1)
+        public void SetEnergyNumber(Vector3 pos, double value, float scale = 1)
         {
             List<Sprite> numbers = new List<Sprite>();
             List<Sprite> sprites = number_energy_large;
             if (value < 0)
             {
                 numbers.Add(sprites[10]);
-                value = Mathf.Abs(value);
+                value = -value;
             }
             string valuestr = value.ToString();
             for (int i = 0; i < valuestr.Length; i++)
@@ -985,7 +989,7 @@ namespace PCRCaculator.Battle
                     {
                         exEquipSubsData = myGameCtrl.tempData.playerList[i].exEquipSubs[j];
                     }
-                    screenshootEx.SetExEquipmentIcon(myGameCtrl.tempData.playerList[i].unitId, myGameCtrl.tempData.playerList[i].exEquip[j], myGameCtrl.tempData.playerList[i].exEquipLevel[j], exEquipSubsData, j);
+                    screenshootEx.SetExEquipmentIcon(myGameCtrl.tempData.playerList[i].unitId, myGameCtrl.tempData.playerList[i].exEquip[j], myGameCtrl.tempData.playerList[i].exEquipLevel[j], exEquipSubsData, j, myGameCtrl.tempData.playerList[i].ExceedRank(j));
                     yield return null;
                     yield return new WaitForEndOfFrame();
                     byte[] equipBytes = SaveRenderTexture(screenShootTx);

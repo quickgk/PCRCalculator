@@ -6,10 +6,16 @@ namespace Elements
 {
     public class CharmAction : ActionParameter
     {
+        private const int IGNORE_PROTECT_AND_DEBUFF_IMMUNE_VALUE = 1;
+
         public override void ExecActionOnStart(
           Skill _skill,
           UnitCtrl _source,
-          UnitActionController _sourceActionController) => base.ExecActionOnStart(_skill, _source, _sourceActionController);
+          UnitActionController _sourceActionController)
+        {
+            base.ExecActionOnStart(_skill, _source, _sourceActionController);
+            IgnoreProtect = IsIgnoreDebuffImmune();
+        }
 
         public override void ExecAction(
           UnitCtrl _source,
@@ -28,10 +34,15 @@ namespace Elements
                 action($"目标处于MODECHANGE状态，技能无效!");
                 return;
             }
-            // double pp = (double)_valueDictionary[eValueNumber.VALUE_3] * BattleUtil.GetDodgeByLevelDiff(_skill.Level, _target);
-            double pp = BattleUtil.CalcDodgeByLevelDiffUseParam(_skill.Level, _source, _target, IsExEquipSkillAction, (float)_valueDictionary[eValueNumber.VALUE_3]);
-            var randomData = new RandomData(_source, _target.Owner, ActionId, 7, pp);
-            if (BattleManager.Random(0.0f, 1f, ref randomData) < pp)
+            var randomData = new RandomData(_source, _target.Owner, ActionId, 7, 0);
+            float roll = BattleManager.DrawRoll(ref randomData);
+            bool forced = _target.Owner.TryUseForceHit(eActionType.CHARM, ActionDetail1);
+            bool forceByValue = BattleUtil.Approximately((double)_valueDictionary[eValueNumber.VALUE_5], 1.0);
+            float pp = BattleUtil.CalcHitRateByLevelDiffUseParam(_skill.Level, _source, _target,
+                IsExEquipSkillAction, (float)_valueDictionary[eValueNumber.VALUE_3]);
+            randomData.targetResult = pp;
+            BattleManager.RecordHit(randomData, forceByValue || forced || roll < pp, forced && roll >= pp ? "状态必中" : null);
+            if (forceByValue || forced || roll < pp)
             {
                 AppendIsAlreadyExeced(_target.Owner, _num);
                 UnitCtrl.eAbnormalState _abnormalState = UnitCtrl.eAbnormalState.CONVERT;
@@ -51,7 +62,7 @@ namespace Elements
                         break;
                 }
                 //_target.Owner.SetAbnormalState(_source, _abnormalState, AbnormalStateFieldAction == null ? (float)_valueDictionary[eValueNumber.VALUE_1] : 90f, this, _skill);
-                _target.Owner.SetAbnormalState(_source, _abnormalState, (base.AbnormalStateFieldAction == null) ? (float)_valueDictionary[eValueNumber.VALUE_1] : 90f, this, _skill, 0f, 0f, _reduceEnergy: false, _isDamageRelease: false, 1f, (float)_valueDictionary[eValueNumber.VALUE_5] == 0f);
+                _target.Owner.SetAbnormalState(_source, _abnormalState, (base.AbnormalStateFieldAction == null) ? (float)_valueDictionary[eValueNumber.VALUE_1] : 90f, this, _skill, 0f, 0f, _reduceEnergy: false, _isDamageRelease: false, 1f, (double)_valueDictionary[eValueNumber.VALUE_5] == 0.0, _isIgnoreDebuffImmune: IsIgnoreDebuffImmune());
                 action("魅惑");
             }
             else
@@ -67,7 +78,7 @@ namespace Elements
             }
         }
 
-        public override void SetLevel(float _level)
+        public override void SetLevel(int _level)
         {
             base.SetLevel(_level);
             Value[eValueNumber.VALUE_1] = MasterData.action_value_1 + MasterData.action_value_2 * _level;
@@ -76,7 +87,7 @@ namespace Elements
 
         public override bool IsIgnoreDebuffImmune()
         {
-            return BattleUtil.Approximately(Value[eValueNumber.VALUE_6], 1.0) ? true : false;
+            return BattleUtil.Approximately((double)Value[eValueNumber.VALUE_6], IGNORE_PROTECT_AND_DEBUFF_IMMUNE_VALUE);
         }
 
         private enum eEffectType

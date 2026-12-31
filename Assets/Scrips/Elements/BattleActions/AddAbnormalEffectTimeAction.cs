@@ -49,12 +49,12 @@ namespace Elements
 
             Action<DoubleWithEx> addTargetState = value =>
             {
-                if (BattleUtil.Approximately(value, -1.0))
+                if ((double)value == -1.0)
                 {
                     return;
                 }
 
-                int targetValue = BattleUtil.DoubleToInt(value);
+                int targetValue = BattleUtil.TruncateToInt32((double)value);
                 switch ((eActionType)ActionDetail1)
                 {
                     case eActionType.CHANGE_SPEED:
@@ -89,6 +89,9 @@ namespace Elements
                             case 1:
                                 result.Add(UnitCtrl.eAbnormalState.UB_SILENCE);
                                 break;
+                            case 2:
+                                result.Add(UnitCtrl.eAbnormalState.BERSERK);
+                                break;
                         }
                         break;
                 }
@@ -118,7 +121,7 @@ namespace Elements
             }
         }
 
-        public override void SetLevel(float _level) 
+        public override void SetLevel(int _level)
         { 
             base.SetLevel(_level);
 

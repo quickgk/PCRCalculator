@@ -157,7 +157,7 @@ namespace PCRCaculator
 #if UNITY_5_3_OR_NEWER
             // The companion's own save file may select a different database version.
             if (MainManager.Instance != null && MainManager.Instance.Version != null)
-                info.EnvironmentVariables["PCRCALC_VERSION_DATA"] = JsonConvert.SerializeObject(MainManager.Instance.Version);
+                info.EnvironmentVariables["PCRCALC_VERSION_DATA"] = JsonConvert.SerializeObject(MainManager.Instance.Version.ForOfflineServer());
             info.EnvironmentVariables["PCRCALC_PERSISTENT_DATA_PATH"] = UnityEngine.Application.persistentDataPath;
 #endif
             return info;
@@ -186,6 +186,14 @@ namespace PCRCaculator
             request.GuildEnemyList = battleData.enemyData.Select(e => e.enemy_id).ToList();
             request.BossHpByEnemyId = group.bossHpByEnemyId;
             request.WaveGroupId = group.waveGroupId;
+            request.InvasionPartyIndex = group.invasionPartyIndex;
+            request.InvasionRelicIds = group.invasionRelicIds;
+            request.SreBurstDown = group.sreBurstDown;
+            request.SreBurstEnd = group.sreBurstEnd;
+            request.SreSupportUnitId = group.sreSupportUnitId;
+            request.TrialClanBattleInfinityHpModeKey = group.trialClanBattleInfinityHpModeKey;
+            request.TrialBattleInfinityHpActiveQuestIds = group.trialBattleInfinityHpActiveQuestIds;
+            request.SekaiCurrentBossHp = group.sekaiCurrentBossHp;
             request.LabyrinthQuestId = group.labyrinthQuestId;
             request.LabyrinthDifficulty = group.labyrinthDifficulty;
 

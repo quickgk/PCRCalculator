@@ -86,16 +86,16 @@ namespace Elements.Battle
             //AbnormalStateDataBase.staticBattleEffectPool = (BattleEffectPoolInterface) AbnormalStateDataBase.staticSingletonTree.Get<BattleEffectPool>();
         }
 
-        public virtual void OnEnter(BasePartsData GEDLBPMPOKB, UnitCtrl _source)
+        public virtual void OnEnter(BasePartsData _parts)
         {
-            TargetList.Add(GEDLBPMPOKB);
-            TargetSet.Add(GEDLBPMPOKB);
+            TargetList.Add(_parts);
+            TargetSet.Add(_parts);
         }
 
-        public virtual void OnExit(BasePartsData GEDLBPMPOKB, UnitCtrl _source)
+        public virtual void OnExit(BasePartsData _parts)
         {
-            TargetList.Remove(GEDLBPMPOKB);
-            TargetSet.Remove(GEDLBPMPOKB);
+            TargetList.Remove(_parts);
+            TargetSet.Remove(_parts);
         }
 
         public virtual void OnRepeat()
@@ -109,7 +109,7 @@ namespace Elements.Battle
             //this.BattleManager.AppendCoroutine(this.Update(), ePauseType.SYSTEM, this.EGEPDDJBILL);
             // fix ub field bug
             BattleManager.AppendCoroutine(Update(), ePauseType.SYSTEM, PauseTarget);
-            fieldIndex = ++BattleManager.MCLFFJEFMIF;
+            fieldIndex = ++BattleManager.FieldIndex;
         }
 
         /*protected void initializeSkillEffect()
@@ -124,7 +124,7 @@ namespace Elements.Battle
             this.skillEffect.SetSortOrderBack();
         }*/
 
-        public virtual void ResetTarget(UnitCtrl FNHGFDNICFG, UnitCtrl.eAbnormalState GMDFAELOLFL, bool _strict)
+        public virtual void ResetTarget(UnitCtrl _unit, UnitCtrl.eAbnormalState _abnormalState, bool _strict = false)
         {
         }
 
@@ -179,7 +179,7 @@ namespace Elements.Battle
             }
 
             for (int index = TargetList.Count - 1; index >= 0; --index)
-                OnExit(TargetList[index], Source);
+                OnExit(TargetList[index]);
             Enable = false;
             //Debug.Log(BattleHeaderController.CurrentFrameCount + "领域结束!");
             /*if ((UnityEngine.Object) plfcllhldoo.skillEffect != (UnityEngine.Object) null)
@@ -207,40 +207,24 @@ namespace Elements.Battle
         private void Updateb__83_0(BasePartsData target)
         {
             var owner = target.Owner;
-            if (TargetSet.Contains(target))
+            bool eligible = !owner.IsStealth && getClearedIndex(owner) < fieldIndex && !owner.IsDead;
+            if (eligible)
             {
-                if (owner.IsSummonOrPhantom && owner.IdleOnly || owner.IsStealth ||
-                    getClearedIndex(owner) >= fieldIndex || owner.IsDead)
-                {
-                    OnExit(target, Source);
-                }
-                else
-                {
-                    var posx = target.GetLocalPositionX();
-                    if (!(posx <= Right &&
-                          posx >= Left || BattleUtil.Approximately(posx, Right) ||
-                          BattleUtil.Approximately(posx, Left)))
-                    {
-                        OnExit(target, Source);
-                    }
-                }
+                float posx = target.GetLocalPositionX();
+                eligible = (posx <= Right && posx >= Left || BattleUtil.Approximately(posx, Right) ||
+                    BattleUtil.Approximately(posx, Left)) && (!owner.IsSummonOrPhantom || !owner.IdleOnly);
+                eligible &= target.GetTargetable();
+                if (TargetTalentId != 0)
+                    eligible &= owner.TalentIds.Contains(TargetTalentId);
+                eligible &= judgeWorking(owner);
             }
-            else
+            if (eligible)
             {
-                if (owner.IsSummonOrPhantom && owner.IdleOnly || owner.IsStealth ||
-                    getClearedIndex(owner) >= fieldIndex || owner.IsDead) return;
-                var posx = target.GetLocalPositionX();
-                if (posx <= Right &&
-                    posx >= Left || BattleUtil.Approximately(posx, Right) ||
-                    BattleUtil.Approximately(posx, Left))
-                {
-                    if (TargetTalentId != 0 && !owner.TalentIds.Contains(TargetTalentId))
-                        return;
-                    if (!judgeWorking(owner))
-                        return;
-                    OnEnter(target, Source);
-                }
+                if (!TargetSet.Contains(target))
+                    OnEnter(target);
             }
+            else if (TargetSet.Contains(target))
+                OnExit(target);
             /*
             var contains = TargetSet.Contains(target);
             if (owner.IsStealth)

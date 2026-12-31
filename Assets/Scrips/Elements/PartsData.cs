@@ -24,7 +24,20 @@ namespace Elements
 
         public Action OnBreakEnd { get; set; }
 
-        public bool IsBreak { get; set; }
+        private bool _isBreak;
+        public bool IsBreak
+        {
+            get => _isBreak;
+            set
+            {
+                if (_isBreak == value)
+                    return;
+                bool wasTargetable = GetTargetable();
+                _isBreak = value;
+                if (wasTargetable != GetTargetable())
+                    battleManager?.QueueUpdateSkillTarget();
+            }
+        }
 
         public UnitCtrl BreakSource { get; set; }
 
@@ -95,8 +108,9 @@ namespace Elements
 
         // => this.battleEffectPool = (BattleEffectPoolInterface)SingletonTreeTreeFunc.CreateSingletonTree<PartsData>().Get<BattleEffectPool>();
 
-        public void Initialize(MasterEnemyMParts.EnemyMParts _enemyMParts)
+        public void Initialize(MasterEnemyMParts.EnemyMParts _enemyMParts, BattleManager _battleManager)
         {
+            SetBattleManager(_battleManager);
             BattleSpineController currentSpineCtrl = Owner.GetCurrentSpineCtrl();
             foreach (AttachmentNamePair attachmentNamePair in AttachmentNamePairList)
             {
@@ -110,28 +124,7 @@ namespace Elements
             centerBone = currentSpineCtrl.skeleton.FindBone(boneName);
             stateBone = currentSpineCtrl.skeleton.FindBone(string.Format("State_{0:D2}", Index));
             fixedCenterPos = Vector3.Scale(new Vector3(centerBone.worldX, centerBone.worldY, 0.0f), Owner.UnitSpineCtrl.transform.lossyScale);
-            int unit_id = EnemyId;
-            if (_enemyMParts != null)
-            {
-                switch (Index)
-                {
-                    case 1:
-                        unit_id = _enemyMParts.child_enemy_parameter_1;
-                        break;
-                    case 2:
-                        unit_id = _enemyMParts.child_enemy_parameter_2;
-                        break;
-                    case 3:
-                        unit_id = _enemyMParts.child_enemy_parameter_3;
-                        break;
-                    case 4:
-                        unit_id = _enemyMParts.child_enemy_parameter_4;
-                        break;
-                    case 5:
-                        unit_id = _enemyMParts.child_enemy_parameter_5;
-                        break;
-                }
-            }
+            int unit_id = _enemyMParts == null ? EnemyId : _enemyMParts.GetChildUnitId(Index);
             // MasterEnemyParameter.EnemyParameter fromAllKind = ManagerSingleton<MasterDataManager>.Instance.masterEnemyParameter.GetFromAllKind(unit_id);
             var data = MyGameCtrl.Instance.tempData.MPartsDataDic == null ? GuildManager.EnemyDataDic[EnemyId == 100000001 ? Index + 400000000 : EnemyId]
                 : MyGameCtrl.Instance.tempData.MPartsDataDic[unit_id]; 
@@ -259,7 +252,8 @@ namespace Elements
           UnitCtrl.BuffParamKind _kind,
           UnitCtrl _source,
           BattleLogIntreface _battleLog,
-          bool _additional)
+          bool _additional,
+          UnitCtrl _displaySource = null)
         {
             if (!_enable)
                 _value = _value * -1;
@@ -288,7 +282,7 @@ namespace Elements
                     case UnitCtrl.BuffParamKind.DEF:
                         Def = (Def + _value);
                         DefForDamagedEnergy = (DefForDamagedEnergy + _value);
-                        string des = (_source == null ? "???" : _source.UnitName) + "的技能" + (_enable ? "开始" : "结束") + "变更" + _value;
+                        string des = ((_displaySource ?? _source)?.UnitName ?? "???") + "的技能" + (_enable ? "开始" : "结束") + "变更" + _value;
                         Owner.NoSkipOnBaseValueChanged?.Invoke(Owner.UnitId + 10 * Index, 1, Def, BattleHeaderController.CurrentFrameCount, des);
                         break;
                     case UnitCtrl.BuffParamKind.MAGIC_STR:
@@ -297,7 +291,7 @@ namespace Elements
                     case UnitCtrl.BuffParamKind.MAGIC_DEF:
                         MagicDef = (MagicDef + _value);
                         MagicDefForDamagedEnergy = (MagicDefForDamagedEnergy + _value);
-                        string des2 = (_source == null ? "???" : _source.UnitName) + "的技能" + (_enable ? "开始" : "结束") + "变更" + _value;
+                        string des2 = ((_displaySource ?? _source)?.UnitName ?? "???") + "的技能" + (_enable ? "开始" : "结束") + "变更" + _value;
                         Owner.NoSkipOnBaseValueChanged?.Invoke(Owner.UnitId + 10 * Index, 2, MagicDef, BattleHeaderController.CurrentFrameCount, des2);
                         break;
                     case UnitCtrl.BuffParamKind.DODGE:

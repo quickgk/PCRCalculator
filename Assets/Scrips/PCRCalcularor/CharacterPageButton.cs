@@ -261,7 +261,7 @@ namespace PCRCaculator
                     levelText_B.gameObject.SetActive(true);
                     UnitRarityData rarityData = MainManager.Instance.UnitRarityDic[unitid];
                     //levelText_B.text = "lv:" + data.level;
-                    levelText_B.text = "" + Mathf.RoundToInt(rarityData.GetPowerValue(data));
+                    levelText_B.text = "" + rarityData.GetPowerValue(data);
                     if (showPosition)
                     {
                         if (rarityData.detailData.unit_role_id != 0)
@@ -306,8 +306,9 @@ namespace PCRCaculator
             owner2.NoSkipOnChangeAbnormalState += (a, b, c, d, e) => SetAbnormalIcons(a, b, c, d, e);
             owner2.button = this;
             SetHPAndTP(1, 0);
-            skillUI.Init(unitCtrl.unitParameter.SkillData.MainSkillIds.ToArray(),unitCtrl.unitParameter.SkillData.main_skill_evolution_1, unitCtrl.unitParameter.SkillData.main_skill_evolution_2);
-            skillUI.Init(unitCtrl.unitParameter.SkillData.SpSkillIds.ToArray(), unitCtrl.unitParameter.SkillData.sp_skill_evolution_1, unitCtrl.unitParameter.SkillData.sp_skill_evolution_2);
+            var skills = unitCtrl.unitParameter.SkillData;
+            skillUI.Init(skills.MainSkillIds, skills.MainSkillEvolutionIds, skills.MainSkillRevolutionIdList);
+            skillUI.Init(skills.SpSkillIds, skills.SpSkillEvolutionIds, skills.SpecialSkillRevolutionIdList);
             owner2.NoSkipOnChangeSkillID += skillUI.SetSkillState;
             owner2.NoSkipOnSkillCD += skillUI.SetCastTime;
             owner2.NoSkipOnUsingSkill += skillUI.SetPlayTime;

@@ -25,7 +25,8 @@ namespace Elements
                 _source,
                 (eStateIconType)ActionDetail2,
                 EffectType,
-                _skill
+                _skill,
+                battleManager
             );
         }
 
@@ -35,7 +36,7 @@ namespace Elements
             base.ExecAction(_source, _target, _num, _sourceActionController, _skill, _starttime, _enabledChildAction, _valueDictionary, callBack);
         }
 
-        public override void SetLevel(float _level)
+        public override void SetLevel(int _level)
         {
             base.SetLevel(_level);
 

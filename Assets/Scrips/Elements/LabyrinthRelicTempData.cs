@@ -71,7 +71,7 @@ namespace Elements
             }
         }
 
-        public IReadOnlyDictionary<eParamType, long> CreatePassiveParameterDictionary(
+        public Dictionary<eParamType, long> CreatePassiveParameterDictionary(
             IEnumerable<int> relicIds,
             IEnumerable<PCRCaculator.UnitData> ownUnits,
             int alphaRupee)
@@ -113,9 +113,9 @@ namespace Elements
                         continue;
                     }
 
-                    long enhanceValue = CalcEnhanceValue(effect, ownUnitList, relicMarkCounts, alphaRupee);
+                    int enhanceValue = CalcEnhanceValue(effect, ownUnitList, relicMarkCounts, alphaRupee);
                     if (result.TryGetValue(paramType, out var currentValue))
-                        result[paramType] = currentValue + enhanceValue;
+                        result[paramType] = unchecked(currentValue + enhanceValue);
                     else
                         result[paramType] = enhanceValue;
                 }
@@ -200,12 +200,14 @@ namespace Elements
             return CreateRelicMarkCounts(normalizedRelicIds, manager.LabyrinthRelicDic);
         }
 
-        private static void AddBattleSkillSpecs(
+        internal static void AddBattleSkillSpecs<TGroup, TEffect>(
             ICollection<LabyrinthRelicBattleSkillSpec> result,
             int effectGroupId,
-            IReadOnlyDictionary<int, labyrinth_relic_effect_group> effectGroupDictionary,
-            IReadOnlyDictionary<int, labyrinth_relic_effect> effectDictionary,
+            IReadOnlyDictionary<int, TGroup> effectGroupDictionary,
+            IReadOnlyDictionary<int, TEffect> effectDictionary,
             IReadOnlyDictionary<int, List<relic_skill_exec_time>> relicSkillExecTimeDictionary)
+            where TGroup : labyrinth_relic_effect_group
+            where TEffect : labyrinth_relic_effect
         {
             if (!effectGroupDictionary.TryGetValue(effectGroupId, out var effectGroup))
                 return;
@@ -219,19 +221,39 @@ namespace Elements
                     continue;
                 }
 
-                if (!relicSkillExecTimeDictionary.TryGetValue(effect.effect_value_1, out var execTimes) ||
-                    execTimes == null ||
-                    execTimes.Count == 0)
-                {
-                    continue;
-                }
+                result.Add(new LabyrinthRelicBattleSkillSpec(effectGroupId, effect, relicSkillExecTimeDictionary));
+            }
+        }
 
-                result.Add(new LabyrinthRelicBattleSkillSpec(
-                    effectGroupId,
-                    effect.effect_id,
-                    effect.effect_value_1,
-                    effect.effect_value_2,
-                    execTimes.Select(x => (float)x.exec_time).ToList()));
+        internal static IReadOnlyList<float> GetExecTimes(
+            int skillId, IReadOnlyDictionary<int, List<relic_skill_exec_time>> timingMaster)
+        {
+            if (!timingMaster.TryGetValue(skillId, out var rows) || rows == null)
+                return Array.Empty<float>();
+
+            var timings = new List<float>(rows.Count);
+            foreach (var row in rows)
+                addExecTimingListForSkill(timings, row);
+            return timings;
+        }
+
+        private static void addExecTimingListForSkill(List<float> timings, relic_skill_exec_time master)
+        {
+            float time = (float)master.exec_time;
+            timings.Add(time);
+            int count = master.repeat_count;
+            if (count == 0)
+                return;
+
+            float interval = (float)master.repeat_interval;
+            int limit = (int)Math.Floor((180f - time) / interval);
+            if (count == -1)
+                count = limit;
+            count = Math.Min(count, limit);
+            for (int i = 0; i < count; i++)
+            {
+                time += interval;
+                timings.Add(time);
             }
         }
 
@@ -243,7 +265,7 @@ namespace Elements
             foreach (var relicId in relicIds)
             {
                 if (!relicDictionary.TryGetValue(relicId, out var relic) ||
-                    relic.relic_mark_id <= 0 ||
+                    relic.relic_mark_id <= LabyrinthDefine.RELIC_NO_MARK_ID ||
                     relic.relic_mark_count == 0)
                 {
                     continue;
@@ -255,23 +277,24 @@ namespace Elements
             return result;
         }
 
-        private static long CalcEnhanceValue(
+        private static int CalcEnhanceValue(
             labyrinth_relic_effect effect,
             IReadOnlyList<PCRCaculator.UnitData> ownUnits,
             IReadOnlyDictionary<int, int> relicMarkCounts,
             int alphaRupee)
         {
-            long baseValue = effect.effect_value_2;
+            int baseValue = effect.effect_value_2;
             int additiveType = effect.effect_value_3;
             if (additiveType == 0)
                 return baseValue;
 
-            long targetValue = GetTargetValueForAdditiveType(additiveType, ownUnits, relicMarkCounts, alphaRupee);
-            long cappedValue = Math.Min(targetValue, effect.effect_value_4);
-            return baseValue * cappedValue;
+            int targetValue = GetTargetValueForAdditiveType(additiveType, ownUnits, relicMarkCounts, alphaRupee);
+            int cappedValue = Math.Min(targetValue, effect.effect_value_4);
+            // The client sign-extends the Int32 product only when adding it to the Int64 total.
+            return unchecked(baseValue * cappedValue);
         }
 
-        private static long GetTargetValueForAdditiveType(
+        internal static int GetTargetValueForAdditiveType(
             int additiveType,
             IReadOnlyList<PCRCaculator.UnitData> ownUnits,
             IReadOnlyDictionary<int, int> relicMarkCounts,
@@ -364,7 +387,20 @@ namespace Elements
         public int EffectId { get; }
         public int SkillId { get; }
         public int SkillLevel { get; }
-        public IReadOnlyList<float> ExecTimes { get; }
+        private readonly IReadOnlyList<float> execTimes;
+        private readonly IReadOnlyDictionary<int, List<relic_skill_exec_time>> timingMaster;
+
+        public IReadOnlyList<float> ExecTimes => GetExecTimes(SkillId);
+
+        internal LabyrinthRelicBattleSkillSpec(int effectGroupId, labyrinth_relic_effect effect,
+            IReadOnlyDictionary<int, List<relic_skill_exec_time>> timingMaster)
+            : this(effectGroupId, effect.effect_id, effect.effect_value_1, effect.effect_value_2, null)
+        {
+            this.timingMaster = timingMaster;
+        }
+
+        internal IReadOnlyList<float> GetExecTimes(int skillId) =>
+            timingMaster == null ? execTimes : LabyrinthRelicTempData.GetExecTimes(skillId, timingMaster);
 
         public LabyrinthRelicBattleSkillSpec(
             int effectGroupId,
@@ -377,7 +413,7 @@ namespace Elements
             EffectId = effectId;
             SkillId = skillId;
             SkillLevel = skillLevel;
-            ExecTimes = execTimes ?? Array.Empty<float>();
+            this.execTimes = execTimes ?? Array.Empty<float>();
         }
     }
 
@@ -404,20 +440,28 @@ namespace Elements
             out LabyrinthRelicBattleSkillData skillData)
         {
             skillData = null;
-            if (unitController?.unitActionController == null || spec == null || spec.ExecTimes.Count == 0)
-                return false;
+            return spec != null && TryCreateGroup(unitController, new[] { spec }, out skillData);
+        }
 
-            var skill = unitController.unitActionController.CreateLabyrinthRelicSkill(
-                spec.SkillId,
-                spec.SkillLevel);
-            if (skill == null)
-                return false;
+        internal static bool TryCreateGroup(
+            UnitCtrl unitController,
+            IReadOnlyList<LabyrinthRelicBattleSkillSpec> specs,
+            out LabyrinthRelicBattleSkillData skillData)
+        {
+            skillData = null;
+            if (unitController?.unitActionController == null) return false;
 
-            var sortedSkills = spec.ExecTimes
-                .Select(execTime => (execTime, skill))
-                .OrderBy(x => x.execTime)
-                .ToList();
-            skillData = new LabyrinthRelicBattleSkillData(unitController, sortedSkills);
+            var timings = new List<(float execTime, Skill skill)>();
+            foreach (var spec in specs)
+            {
+                // Even a skill without a scheduled cast runs its start actions and SetLevel.
+                if (spec == null) continue;
+                var skill = unitController.unitActionController.CreateLabyrinthRelicSkill(spec.SkillId, spec.SkillLevel);
+                if (skill == null) continue;
+                foreach (float time in spec.GetExecTimes(skill.SkillId)) timings.Add((time, skill));
+            }
+            // One queue per group. Equal times retain the original effect slot order.
+            skillData = new LabyrinthRelicBattleSkillData(unitController, timings.OrderBy(x => x.execTime));
             return true;
         }
 
@@ -464,6 +508,15 @@ namespace Elements
             ResetExecedFlag();
         }
 
+        public void InitializeInvasion(UnitCtrl unitController, InvasionTempData invasion)
+        {
+            Clear();
+            foreach (var group in invasion.ListUpRelicSkills())
+                if (LabyrinthRelicBattleSkillData.TryCreateGroup(unitController, group, out var skillData))
+                    relicSkillList.Add(skillData);
+            ResetExecedFlag();
+        }
+
         public void TryExec(float passedTime)
         {
             for (int i = execSkillList.Count - 1; i >= 0; i--)
@@ -497,7 +550,7 @@ namespace Elements
         private const int ParameterEffectType = 1;
         private const int TalentBonusEffectType = 2;
 
-        public IReadOnlyDictionary<eParamType, long> CreateBuffParameterDictionary(IEnumerable<int> enhancedNodeIds)
+        public Dictionary<eParamType, long> CreateBuffParameterDictionary(IEnumerable<int> enhancedNodeIds)
         {
             var result = new Dictionary<eParamType, long>(new eParamType_DictComparer());
             var manager = MainManager.Instance;
@@ -518,7 +571,7 @@ namespace Elements
                 }
 
                 eParamType paramType;
-                long enhanceValue;
+                int enhanceValue;
                 if (effect.effect_type == ParameterEffectType)
                 {
                     if (!TryConvertParamType(effect.effect_value_1, out paramType))
@@ -537,7 +590,7 @@ namespace Elements
                 }
 
                 if (result.TryGetValue(paramType, out var currentValue))
-                    result[paramType] = currentValue + enhanceValue;
+                    result[paramType] = unchecked(currentValue + enhanceValue);
                 else
                     result[paramType] = enhanceValue;
             }

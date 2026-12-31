@@ -26,6 +26,7 @@ namespace PCRApi
         public string type;
         public string @class;
         public string path;
+        internal string poolOverride;
         public int size;
         public List<Content> children;
 
@@ -101,7 +102,7 @@ namespace PCRApi
                 manifestText = Encoding.UTF8.GetString(
                     await DownloadManifestTextAsync($"{urlroot}{url}", cancellationToken).ConfigureAwait(false));
             }
-            catch (Exception exception)
+            catch (Exception exception) when (!(exception is OperationCanceledException))
             {
                 throw new IOException($"Failed to fetch JP manifest {urlroot}{url}; check the configured version and CDN connectivity, then retry initialization.", exception);
             }
@@ -344,6 +345,7 @@ namespace PCRApi
 
         public async Task InitializeAsync(string ver, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             Ver = ver;
             registries.Clear();
 
@@ -353,30 +355,31 @@ namespace PCRApi
             if (!Directory.Exists(poolPath))
                 Directory.CreateDirectory(poolPath);
 
-            try
+            if (File.Exists(file))
             {
-                var json = await Task.Run(() => File.ReadAllText(file), cancellationToken).ConfigureAwait(false);
-                registries = JsonConvert.DeserializeObject<Dictionary<string, Content>>(json);
-
-                /* setup children */
-
-                foreach (var pair in registries)
-                    pair.Value.children = pair.Value.children.Select(c => registries[c.url]).ToList();
-
-                UnityEngine.Debug.Log($"manifest version {ver} loaded from cache");
-            }
-            catch (Exception e)
-            {
-                UnityEngine.Debug.Log($"asset manager load cache failed for manifest version {ver}");
-                UnityEngine.Debug.Log(e);
-
-                await AddRootAsync("AssetBundles", ver, "manifest/manifest_assetmanifest", cancellationToken)
-                    .ConfigureAwait(false);
-
-                var payload = JsonConvert.SerializeObject(registries);
-                await Task.Run(() => File.WriteAllText(file, payload), cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    var json = await Task.Run(() => File.ReadAllText(file), cancellationToken).ConfigureAwait(false);
+                    var cached = JsonConvert.DeserializeObject<Dictionary<string, Content>>(json);
+                    if (cached == null || cached.Count == 0)
+                        throw new InvalidDataException("Cached manifest is empty.");
+                    foreach (var content in cached.Values)
+                        content.children = content.children.Select(c => cached[c.url]).ToList();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    registries = cached;
+                    UnityEngine.Debug.Log($"manifest version {ver} loaded from cache");
+                    return;
+                }
+                catch (Exception e) when (!(e is OperationCanceledException))
+                {
+                    UnityEngine.Debug.LogWarning($"重新下载无法读取的资源清单 {ver}: {e.Message}");
+                }
             }
 
+            await AddRootAsync("AssetBundles", ver, "manifest/manifest_assetmanifest", cancellationToken)
+                .ConfigureAwait(false);
+            var payload = JsonConvert.SerializeObject(registries);
+            await Task.Run(() => File.WriteAllText(file, payload), cancellationToken).ConfigureAwait(false);
         }
 
         private static void WriteAllBytesAtomically(string file, byte[] bytes)
@@ -428,7 +431,7 @@ namespace PCRApi
                 }
 
                 var poolHash = string.IsNullOrEmpty(content.path) ? content.md5 : content.path;
-                var downloadUrl = $"{pool}{content.@class}/{poolHash.Substring(0, 2)}/{poolHash}";
+                var downloadUrl = $"{content.poolOverride ?? pool}{content.@class}/{poolHash.Substring(0, 2)}/{poolHash}";
                 Debug.Log(
                     $"file {path} downloading from {downloadUrl}, manifestVersion={Ver}, class={content.@class}, " +
                     $"type={content.type}, expectedMd5={expectedMd5}, expectedSize={content.size}, poolCache={cacheFile}");

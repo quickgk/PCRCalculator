@@ -18,6 +18,9 @@ namespace Elements
 
     public void Return()
     {
+#if !DONT_USE_EX
+        HitActive = null;
+#endif
         Target = null;
         Source = null;
         StrikeBackSource = null;
@@ -50,6 +53,11 @@ namespace Elements
 
     public eDamageSoundType DamageSoundType { get; set; }
     public DoubleWithEx critVar;
+#if !DONT_USE_EX
+    // Conditional follow-ups and converted life steal can exist on only some rolls.
+    internal DoubleWithEx HitActive;
+    internal bool IsReplayOnly => HitActive is { } && (double)HitActive == 0d;
+#endif
     public BasePartsData Target { get; set; }
 
     public LongWithEx TotalDamageForLogBarrier { get; set; }
@@ -100,11 +108,23 @@ namespace Elements
     public bool IsDivisionDamage { get; set; }
 
     public long LifeSteal { get; set; }
+#if DONT_USE_EX
+    public Func<double, double> LimitDamageFunc { get; set; }
+#else
+    internal Func<DoubleWithEx, DoubleWithEx> LimitDamageWithEx;
+
+    // Built-in limits keep their remaining budget in the expression. An external
+    // scalar callback must be pure and can only be replayed in memory.
     public Func<double, double> LimitDamageFunc
     {
-        get;
-        set;
+        get
+        {
+            var limit = LimitDamageWithEx;
+            return limit == null ? null : damage => limit(damage);
+        }
+        set => LimitDamageWithEx = value == null ? null : damage => damage.Select(value, "limitDamage");
     }
+#endif
     public bool IsSlipDamage { get; set; }
 
     public double CriticalDamageRate { get; set; }

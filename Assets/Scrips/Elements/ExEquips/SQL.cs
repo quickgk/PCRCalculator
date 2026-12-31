@@ -39,12 +39,67 @@ namespace PCRCaculator.SQL
         public int[] values => new int[] { value_1, value_2, value_3, value_4, value_5 };
     }
 
+    public class ex_equip_5_exceed_limit_group
+    {
+        public int ex_equipment_id { get; set; }
+        public int status_group_id { get; set; }
+        public int skill_group_id { get; set; }
+    }
+
+    public class ex_equip_5_exceed_limit_skill
+    {
+        public int group_id { get; set; }
+        public int rank { get; set; }
+        public int skill_id { get; set; }
+    }
+
+    public class ex_equip_5_exceed_limit_status
+    {
+        public int status_group_id { get; set; }
+        public int rank { get; set; }
+        public int type_1 { get; set; }
+        public int value_1 { get; set; }
+        public int type_2 { get; set; }
+        public int value_2 { get; set; }
+        public int type_3 { get; set; }
+        public int value_3 { get; set; }
+        public int type_4 { get; set; }
+        public int value_4 { get; set; }
+
+        public int GetValue(int type)
+        {
+            return (type_1 == type ? value_1 : 0) + (type_2 == type ? value_2 : 0)
+                + (type_3 == type ? value_3 : 0) + (type_4 == type ? value_4 : 0);
+        }
+    }
+
+    internal sealed class ExEquipmentLevelOutOfRangeException : ArgumentOutOfRangeException
+    {
+        internal ExEquipmentLevelOutOfRangeException(int equipmentId, int level, int recordCount)
+            : base(nameof(level), level, $"EX equipment {equipmentId}: 0..{recordCount}") { }
+    }
+
     public class ex_equipment_data
     {
+        public Dictionary<int, ex_equip_5_exceed_limit_status> exceedStatus;
+        public Dictionary<int, int> exceedSkills;
+        [Newtonsoft.Json.JsonIgnore]
+        public int SliderMax => exceedStatus == null ? levelMax : Math.Min(5, exceedStatus.Keys.Max());
+
         public int levelMax;
-        public ex_equipment_data SetEnhanceLevelMax(int level)
+        /// <summary>该星级的强化记录数，国服用它作低星插值的分母。</summary>
+        public int enhanceRecordCount;
+        internal double GetEnhanceRatio(int level)
+        {
+            if (level < 0 || level > enhanceRecordCount)
+                throw new ExEquipmentLevelOutOfRangeException(ex_equipment_id, level, enhanceRecordCount);
+            return (double)level / enhanceRecordCount;
+        }
+
+        public ex_equipment_data SetEnhanceLevelMax(int level, int recordCount)
         {
             levelMax = level;
+            enhanceRecordCount = recordCount;
             return this;
         }
 
@@ -90,7 +145,7 @@ namespace PCRCaculator.SQL
         public int max_accuracy { get; set; }
         public int passive_skill_id_1 { get; set; }
         public int passive_skill_id_2 { get; set; }
-        public int passive_skill_powerup { get; set; }
+        public int passive_skill_power { get; set; }
         public int group_id { get; set; }
         public Dictionary<eParamType, int[]> status { get; set; }
             = new Dictionary<eParamType, int[]>();

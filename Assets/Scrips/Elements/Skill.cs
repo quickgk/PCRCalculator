@@ -45,7 +45,7 @@ namespace Elements
         public bool BlackoutEndWithMotion;
         public bool ForceComboDamage;
         [JsonIgnore]
-        public Color BlackoutColor = new Color32(0, 0, 0, 245);
+        public Color BlackoutColor = BattleDefine.DEFAULT_BLACK_OUT_COLOR;
         public float CutInMovieFadeStartTime = 1.9f;
         public float CutInMovieFadeDurationTime = 0.1f;
         public float CutInSkipTime;
@@ -95,10 +95,13 @@ namespace Elements
         public bool IsModeChange { set; get; }
         [JsonIgnore]
         public int DefeatEnemyCount { get; set; }
+        public bool IsDefeatNumberCountSubscribed { get; set; }
         [JsonIgnore]
         public bool DefeatByThisSkill { get; set; }
         [JsonIgnore]
         public bool AlreadyAddAttackSelfSeal { get; set; }
+        [JsonIgnore]
+        public bool AlreadyAddAttackSealForAllEnemy { get; set; }
         [JsonIgnore]
         public bool AlreadyExexActionByHit { get; set; }
         [JsonIgnore]

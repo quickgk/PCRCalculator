@@ -61,6 +61,9 @@ namespace PCRCaculator
         public class DatabaseCache
         {
             public int cacheSchemaVersion;
+            public EventBattleData EventBattles = new();
+            // 旧缓存和精简数据包没有 unlock_skill_data，沿用原有的解锁 Rank。
+            public Dictionary<int, int> unlockSkillRanks = new Dictionary<int, int> { [201] = 2, [202] = 4, [301] = 7 };
             public int playerProcessLimit;
             public int playerLevelLimit;
             public int uniqueEqLevelLimit;
@@ -68,19 +71,23 @@ namespace PCRCaculator
             public string databaseSourceFingerprint;
             public Dictionary<int, ailment_data> ailmentDataDic = new Dictionary<int, ailment_data>();
             public Dictionary<int, int[]> resistDataDic = new Dictionary<int, int[]>();//抵抗数据
+        public Battle.MasterResistVariationData resistVariationData;
             public Dictionary<int, EquipmentData> equipmentDic = new Dictionary<int, EquipmentData>();//装备类与装备id的对应字典
             public Dictionary<int, UnitRarityData> unitRarityDic = new Dictionary<int, UnitRarityData>();//角色基础数据与角色id的对应字典 
+            [JsonRequired] public Dictionary<int, chara_identity> charaIdentities = new Dictionary<int, chara_identity>();
+            [JsonRequired] public Dictionary<int, List<reference_chara_type_group>> charaTypeGroups = new Dictionary<int, List<reference_chara_type_group>>();
+            [JsonRequired] public Dictionary<int, int> originalUnitIds = new Dictionary<int, int>();
             public Dictionary<int, List<extra_effect_unit_group>> extraEffectUnitGroupDic = new Dictionary<int, List<extra_effect_unit_group>>();//特别角色组(技能角色存在判断)
             public Dictionary<int, UnitStoryData> unitStoryDic = new Dictionary<int, UnitStoryData>();//角色羁绊奖励列表
             public Dictionary<int, List<int>> unitStoryEffectDic = new Dictionary<int, List<int>>();//角色的马甲列表
             public Dictionary<int, Dictionary<int, promotion_bonus>> rbs = new Dictionary<int, Dictionary<int, promotion_bonus>>();
+            public Dictionary<int, float> dodgeTpRecovery = new();
             public RecoveryAttenuation[] tpRecoveryAttenuation = Array.Empty<RecoveryAttenuation>();
             public RecoveryAttenuation[] lifeStealAttenuation = Array.Empty<RecoveryAttenuation>();
             public List<EReduction> ereductionTable = new List<EReduction>();
             public Dictionary<int, talent_quest_battle_effect> talentQuestBattleEffectDic = new Dictionary<int, talent_quest_battle_effect>();
             public Dictionary<int, abyss_battle_effect> abyssBattleEffectDic = new Dictionary<int, abyss_battle_effect>();
-            public Dictionary<int, int> abyssQuestFilterDic = new Dictionary<int, int>();
-            public Dictionary<int, int> abyssBossFilterDic = new Dictionary<int, int>();
+            public List<AbyssPeriod> abyssPeriods = new List<AbyssPeriod>();
             public Dictionary<int, mirage_battle_effect> mirageBattleEffectDic = new Dictionary<int, mirage_battle_effect>();
             public Dictionary<int, mirage_nemesis_area> mirageNemesisAreaDic = new Dictionary<int, mirage_nemesis_area>();
             public Dictionary<int, extra_effect_data> extraEffectDataDic = new Dictionary<int, extra_effect_data>();
@@ -98,16 +105,20 @@ namespace PCRCaculator
             public Dictionary<int, TalentSkillNode> talentSkillNodeDic = new Dictionary<int, TalentSkillNode>();
             public Dictionary<int, unique_equip_enhance_rate[]> uniqueEquipment2DataDic = new Dictionary<int, unique_equip_enhance_rate[]>();//角色专武2字典
             public Dictionary<int, unique_equip_enhance_rate[]> uniqueEquipmentDataDic = new Dictionary<int, unique_equip_enhance_rate[]>();//角色专武字典
+            public Dictionary<int, hatsune_special_battle> HatsuneSpecialBattleDic;
             public Dictionary<int, WaveGroupDataBase> secretDungeonWaveGroupDataDic = new Dictionary<int, WaveGroupDataBase>();
             public Dictionary<int, WaveGroupDataBase> talentQuestWaveGroupDataDic = new Dictionary<int, WaveGroupDataBase>();
             public Dictionary<int, WaveGroupDataBase> abyssWaveGroupDataDic = new Dictionary<int, WaveGroupDataBase>();
             public Dictionary<int, WaveGroupDataBase> mirageWaveGroupDataDic = new Dictionary<int, WaveGroupDataBase>();
             public Dictionary<int, WaveGroupDataBase> LabyrinthWaveGroupDataDic = new Dictionary<int, WaveGroupDataBase>();
+            public Dictionary<int, WaveGroupDataBase> dimensionFaultWaveGroupDataDic = new();
             public Dictionary<int, EnemyData> summonEnemyParameters = new();
             public Dictionary<int, EnemyData> enemyDataDic = new Dictionary<int, EnemyData>();
             public Dictionary<int, Elements.MasterEnemyMParts.EnemyMParts> enemyMPartsDic = new Dictionary<int, Elements.MasterEnemyMParts.EnemyMParts>();
             public Dictionary<int, int> unitStoryLoveDic = new Dictionary<int, int>();
             public Dictionary<int, SkillData> skillDataDic = new Dictionary<int, SkillData>();//所有的技能列表
+            [JsonRequired]
+            public Dictionary<int, int> SpSkillBaseIds = new();
             public Elements.MasterUnitSkillDataRf masterUnitSkillDataRf;//未来可期
             public Dictionary<int, SkillAction> skillActionDic = new Dictionary<int, SkillAction>();//所有小技能列表
             public Dictionary<int, UnitAttackPattern> allUnitAttackPatternDic = new Dictionary<int, UnitAttackPattern>();//所有角色技能循环数据
@@ -129,9 +140,11 @@ namespace PCRCaculator
             public Dictionary<int, connect_rank_limit_common> ConnectRankLimitCommonDic = new();
             public Dictionary<int, List<connect_rank_limit_item>> ConnectRankLimitItemDic = new();
             public Dictionary<int, List<connect_rank_enhance>> ConnectRankEnhanceDic = new();
+            public Dictionary<int, SkillAction> LabyrinthSkillActionReplaceDic = new();
             public Dictionary<int, labyrinth_enhance_node> LabyrinthEnhanceNodeDic = new();
             public Dictionary<int, labyrinth_enhance_data> LabyrinthEnhanceDataDic = new();
             public Dictionary<int, labyrinth_enhance_information> LabyrinthEnhanceInformationDic = new();
+            public bool? newAllLogBarrierEnabled;
             public Dictionary<int, labyrinth_quest_data> LabyrinthQuestDataDic = new();
             public Dictionary<int, labyrinth_difficulty_enemy_data> LabyrinthDifficultyEnemyDataDic = new();
             public Dictionary<int, labyrinth_difficulty_effect> LabyrinthDifficultyEffectDic = new();
@@ -203,8 +216,7 @@ namespace PCRCaculator
         public List<EReduction> EreductionTable { get => databaseCache.ereductionTable; }
         public Dictionary<int, talent_quest_battle_effect> TalentQuestBattleEffectDic { get => databaseCache.talentQuestBattleEffectDic; }
         public Dictionary<int, abyss_battle_effect> AbyssBattleEffectDic { get => databaseCache.abyssBattleEffectDic; }
-        public Dictionary<int, int> AbyssQuestFilterDic { get => databaseCache.abyssQuestFilterDic; }
-        public Dictionary<int, int> AbyssBossFilterDic { get => databaseCache.abyssBossFilterDic; }
+        public List<AbyssPeriod> AbyssPeriods => databaseCache.abyssPeriods;
         public Dictionary<int, mirage_battle_effect> MirageBattleEffectDic { get => databaseCache.mirageBattleEffectDic; }
         public Dictionary<int, mirage_nemesis_area> MirageNemesisAreaDic { get => databaseCache.mirageNemesisAreaDic; }
         public Dictionary<int, extra_effect_data> ExtraEffectDataDic { get => databaseCache.extraEffectDataDic; }
@@ -226,6 +238,7 @@ namespace PCRCaculator
         public Dictionary<int, WaveGroupDataBase> AbyssWaveGroupDataDic { get => databaseCache.abyssWaveGroupDataDic; }
         public Dictionary<int, WaveGroupDataBase> MirageWaveGroupDataDic { get => databaseCache.mirageWaveGroupDataDic; }
         public Dictionary<int, WaveGroupDataBase> LabyrinthWaveGroupDataDic { get => databaseCache.LabyrinthWaveGroupDataDic; }
+        public Dictionary<int, WaveGroupDataBase> DimensionFaultWaveGroupDataDic => databaseCache.dimensionFaultWaveGroupDataDic;
         public Dictionary<int, EnemyData> EnemyDataDic { get => databaseCache.enemyDataDic; }
         public Dictionary<int, Elements.MasterEnemyMParts.EnemyMParts> EnemyMPartsDic { get => databaseCache.enemyMPartsDic; }
         public Dictionary<int, int> UnitStoryLoveDic { get => databaseCache.unitStoryLoveDic; }
@@ -251,6 +264,7 @@ namespace PCRCaculator
         public Dictionary<int, connect_rank_limit_common> ConnectRankLimitCommonDic { get => databaseCache.ConnectRankLimitCommonDic; }
         public Dictionary<int, List<connect_rank_limit_item>> ConnectRankLimitItemDic { get => databaseCache.ConnectRankLimitItemDic; }
         public Dictionary<int, List<connect_rank_enhance>> ConnectRankEnhanceDic { get => databaseCache.ConnectRankEnhanceDic; }
+        public Dictionary<int, SkillAction> LabyrinthSkillActionReplaceDic => databaseCache.LabyrinthSkillActionReplaceDic;
         public Dictionary<int, labyrinth_enhance_node> LabyrinthEnhanceNodeDic { get => databaseCache.LabyrinthEnhanceNodeDic; }
         public Dictionary<int, labyrinth_enhance_data> LabyrinthEnhanceDataDic { get => databaseCache.LabyrinthEnhanceDataDic; }
         public Dictionary<int, labyrinth_enhance_information> LabyrinthEnhanceInformationDic { get => databaseCache.LabyrinthEnhanceInformationDic; }
@@ -373,14 +387,27 @@ namespace PCRCaculator
 
         public class VersionData
         {
-            public long CharacterVersionJP = 10067700;
-            public long BossVersionJP = 10067000;
+            public long CharacterVersionJP = 10067500;
+            public long BossVersionJP = 10067500;
             public long BossVersionCN = 0;
             public bool useQA = false;
             public bool useJP = true;
             public bool newAB = false;
             public bool useLatestProd = true;
 
+            [JsonProperty]
+            private Dictionary<string, long> successfulProdVersions = new Dictionary<string, long>();
+
+            private string ProdKey => $"{CharacterVersionJP}_{BossVersionJP}_{useJP}_{newAB}";
+            internal long LastSuccessfulProd => successfulProdVersions.TryGetValue(ProdKey, out var ver) ? ver : 0;
+            internal void RememberProdVersion() => successfulProdVersions[ProdKey] = BossVersionCN;
+
+            internal VersionData ForOfflineServer()
+            {
+                var resolved = (VersionData)MemberwiseClone();
+                resolved.useLatestProd = false;
+                return resolved;
+            }
         }
 
         public VersionData Version;
@@ -598,59 +625,120 @@ namespace PCRCaculator
             
             try
             {
+                bool resolveVersion = Version.useLatestProd || Version.BossVersionCN == 0;
+                await Task.WhenAll(LoadDatabaseAsync(wait, resolveVersion), LoadBuiltinJsonAsync());
 
-                //           execTimePatch = JsonConvert.DeserializeObject<Dictionary<int, float[]>>(LoadJsonDatas("Datas/ExecTimes"));
-                //string jsonStr = db.text;
-                //string jsonStr = Resources.Load<TextAsset>("Datas/AllData").text;
-                /*string jsonStr = LoadJsonDatas("Datas/AllData");
+                // 角色数据加载计时
+                try { wait?.SetMessage("加载角色数据..."); } catch { }
+                LoadUnitData();
 
-                if (jsonStr != "")
+                ApplyPlayerSettingLimits(setLevelsToMaximum: true);
+                CreateShowUnitIDS();
+                // A pinned companion process must not overwrite its own settings with the client's.
+                bool remember = resolveVersion;
+#if UNITY_5_3_OR_NEWER
+                remember |= !Version.useQA && Version.BossVersionCN != Version.LastSuccessfulProd;
+#endif
+                if (remember)
                 {
-                    AllData allData = JsonConvert.DeserializeObject<AllData>(jsonStr);
-                    //equipmentDic = allData.equipmentDic;
-                    //unitRarityDic = allData.unitRarityDic;
-                    //unitStoryEffectDic = allData.unitStoryEffectDic;
-                    //unitStoryDic = allData.unitStoryDic;
-                    //equipmentDic.Add(999999, EquipmentData.EMPTYDATA);
-                    //skillDataDic = allData.skillDataDic;
-                    //skillActionDic = allData.skillActionDic;
-                    unitName_cn = allData.unitName_cn;
-                    skillNameAndDescribe_cn = allData.skillNameAndDescribe_cn;
-                    skillActionDescribe_cn = allData.skillActionDescribe_cn;
+                    Version.RememberProdVersion();
+                    try { SaveManager.Save(Version); }
+                    catch (Exception ex) { Debug.LogWarning($"保存可用版本失败: {ex.Message}"); }
                 }
-                */
-                if (Version.BossVersionCN == 0 || Version.useLatestProd == true)
+                LoadFinished = true;
+                wait?.Close();
+
+                // 数据就绪后开始后台预热图标 AB 包：每帧只载一个包（异步），预热完再点角色 / EX 装备 / BOSS 列表就不会卡
+#if UNITY_5_3_OR_NEWER
+                try { ABExTool.StartSpriteWarmup(); } catch (Exception warmException) { Debug.LogWarning($"启动图标预取失败: {warmException.Message}"); }
+                Battle.BuffIconAtlasUpdater.StartPrefetch(this);
+#endif
+
+                // 计时结束并输出
+                stopwatch.Stop();
+                var elapsedTime = stopwatch.ElapsedMilliseconds;
+                Debug.Log($"LoadAsync 执行完成，耗时: {elapsedTime}ms ({elapsedTime / 1000.0:F2}s)");
+            }
+            catch (Exception e)
+            {
+                // 异常情况下也要停止计时并输出
+                stopwatch.Stop();
+                var elapsedTime = stopwatch.ElapsedMilliseconds;
+                Debug.LogError($"LoadAsync 执行失败，耗时: {elapsedTime}ms，错误: {e}");
+
+                if (wait == null)
+                    throw;
+                wait.SetMessage($"数据初始化失败，已保留版本设置。请检查指定版本和网络后重新打开。{e.Message}");
+            }
+        }
+
+        private async Task LoadBuiltinJsonAsync()
+        {
+            var jsonLoadStopwatch = System.Diagnostics.Stopwatch.StartNew();
+            // 更新 UI：开始加载 JSON 数据
+            var jsonLoadTasks = new[]
+            {
+                // Task.Run(() => new { Key = "skillTime", Data = LoadJsonDatas("Datas/unitSkillTimeDic") }),
+                Task.Run(() => new { Key = "nickName", Data = LoadJsonDatas("Datas/UnitNickNameDic") }),
+                Task.Run(() => new { Key = "nickName2", Data = LoadJsonDatas("Datas/nickname") }),
+                Task.Run(() => new { Key = "firearm", Data = LoadJsonDatas("Datas/AllUnitFirearmData") })
+            };
+
+            var jsonResults = await Task.WhenAll(jsonLoadTasks);
+
+            // JSON反序列化计时
+            var deserializationTasks = new List<Task>();
+
+            foreach (var result in jsonResults)
+            {
+                switch (result.Key)
                 {
-                    // 更新 UI：正在获取远端版本
+                    case "skillTime":
+                        deserializationTasks.Add(Task.Run(() =>
+                            allUnitSkillTimeDataDic = JsonConvert.DeserializeObject<Dictionary<int, UnitSkillTimeData>>(result.Data)));
+                        break;
+                    case "nickName":
+                        deserializationTasks.Add(Task.Run(() =>
+                            unitNickNameDic = JsonConvert.DeserializeObject<Dictionary<int, string>>(result.Data)));
+                        break;
+                    case "nickName2":
+                        deserializationTasks.Add(Task.Run(() =>
+                            unitNickNameDic2 = JsonConvert.DeserializeObject<Dictionary<int, string>>(result.Data)));
+                        break;
+                    case "firearm":
+                        if (!string.IsNullOrEmpty(result.Data))
+                        {
+                            deserializationTasks.Add(Task.Run(() =>
+                                firearmData = JsonConvert.DeserializeObject<AllUnitFirearmData>(result.Data)));
+                        }
+                        break;
+                }
+            }
+            await Task.WhenAll(deserializationTasks);
+            Debug.Log($"加载json完成，耗时: {jsonLoadStopwatch.ElapsedMilliseconds}ms");
+        }
+
+        private async Task LoadDatabaseAsync(WaitUI wait, bool resolveVersion)
+        {
+            long fallback = resolveVersion && Version.useLatestProd ? Version.LastSuccessfulProd : 0;
+            try
+            {
+                if (resolveVersion)
+                {
                     try { wait?.SetMessage("正在获取版本信息..."); } catch { }
-                    await SendPostRequestAsync(() =>
-                    {
-                        Version.useQA = false;
-                        Version.BossVersionCN = long.Parse(truthVersion);
-                        SaveManager.Save(Version);
-                    });
+                    await SendPostRequestAsync(null);
+                    if (!long.TryParse(truthVersion, out long latest) || latest <= 0)
+                        throw new InvalidDataException("无法获取国服正式服版本。");
+                    Version.useQA = false;
+                    Version.BossVersionCN = latest;
+                    if (latest == fallback)
+                        fallback = 0;
                 }
-
-                var tasks = new List<Task>();
 
                 var abStopwatch = System.Diagnostics.Stopwatch.StartNew();
-                try
-                {
-                    // 更新 UI：初始化 AB 资源
-                    try { wait?.SetMessage("初始化 AB 资源"); } catch { }
-                    await ABExTool.StaticInitialize();
-                    abStopwatch.Stop();
-                    Debug.Log($"AB资源初始化完成，耗时: {abStopwatch.ElapsedMilliseconds}ms");
-                }
-                catch (Exception ex)
-                {
-                    abStopwatch.Stop();
-                    Debug.LogError($"AB资源初始化失败");
-                    Debug.LogError(ex.ToString());
-                    try { wait?.SetMessage($"数据初始化失败：{ex}。已保留版本设置；请检查指定版本和网络后重新打开。"); } catch { }
-                    return;
-                }
-
+                try { wait?.SetMessage("初始化 AB 资源"); } catch { }
+                await ABExTool.StaticInitialize();
+                Debug.Log($"AB资源初始化完成，耗时: {abStopwatch.ElapsedMilliseconds}ms");
                 string sourceFingerprint = null;
                 string fingerprintStatus = null;
                 var databaseSources = GetDatabaseSources();
@@ -706,6 +794,13 @@ namespace PCRCaculator
                         () => SQLData.OpenDB(ABExTool.mgrDataJP),
                         ReferenceEquals(ABExTool.mgrDataJP, ABExTool.mgrCharacter));
                     var dbTool2ForCleanup = dbTool2;
+                    void CloseDatabases()
+                    {
+                        dbTool.CloseDB();
+                        if (!ReferenceEquals(dbTool2ForCleanup, dbTool))
+                            dbTool2ForCleanup.CloseDB();
+                        dbTool3.CloseDB();
+                    }
                     dbInitStopwatch.Stop();
                     Debug.Log($"数据库打开完成，耗时: {dbInitStopwatch.ElapsedMilliseconds}ms");
 
@@ -729,8 +824,13 @@ namespace PCRCaculator
                         await Task.Yield();
                     }
 
-                    await dbPrepareTask;
-                    try { wait?.ClearProgress(); } catch { }
+                    try { await dbPrepareTask; }
+                    catch
+                    {
+                        CloseDatabases();
+                        throw;
+                    }
+                    finally { try { wait?.ClearProgress(); } catch { } }
                     dbPrepareStopwatch.Stop();
                     Debug.Log($"数据库准备完成，耗时: {dbPrepareStopwatch.ElapsedMilliseconds}ms");
 
@@ -743,7 +843,10 @@ namespace PCRCaculator
                                 out preparedSourceFingerprint,
                                 out fingerprintStatus));
                         if (!preparedFingerprintAvailable)
+                        {
+                            CloseDatabases();
                             throw new InvalidDataException($"数据库已准备，但无法确认来源: {fingerprintStatus}");
+                        }
                     }
 
                     // 数据库数据加载计时
@@ -767,16 +870,24 @@ namespace PCRCaculator
 
                                 // Progression follows the selected region; JP resources may be newer than CN availability.
                                 dbTool2 = masterRef;
+                                databaseCache.EventBattles = masterRef.ReadEventBattles();
                                 databaseCache.playerProcessLimit = dbTool2.PlayerProcessLimit;
                                 databaseCache.playerLevelLimit = dbTool2.PlayerLevelLimit;
+                                databaseCache.newAllLogBarrierEnabled = masterRef.NewAllLogBarrierEnabled;
                                 databaseCache.uniqueEqLevelLimit = dbTool2.UniqueEqLevelLimit;
 
                                 databaseCache.ailmentDataDic = dbTool.AilmentDataDic ?? databaseCache.ailmentDataDic;
                                 databaseCache.resistDataDic = dbTool.resistDataDic ?? databaseCache.resistDataDic;
+            databaseCache.resistVariationData = dbTool.ResistVariationData;
                                 databaseCache.equipmentDic = dbTool.Dic8 ?? databaseCache.equipmentDic;
                                 if (databaseCache.equipmentDic != null && !databaseCache.equipmentDic.ContainsKey(999999))
                                     databaseCache.equipmentDic.Add(999999, EquipmentData.EMPTYDATA);
                                 databaseCache.unitRarityDic = dbTool.Dic1 ?? databaseCache.unitRarityDic;
+                                if (dbTool.UnlockSkillRanks.Count != 0)
+                                    databaseCache.unlockSkillRanks = dbTool.UnlockSkillRanks;
+                                databaseCache.charaIdentities = dbTool.charaIdentities;
+                                databaseCache.charaTypeGroups = dbTool.charaTypeGroups;
+                                databaseCache.originalUnitIds = dbTool.originalUnitIds;
                                 databaseCache.extraEffectUnitGroupDic = dbTool.extraEffectUnitGroupDic ?? databaseCache.extraEffectUnitGroupDic;
                                 if (dbTool.Pair.Item1 != null) (databaseCache.unitStoryDic, databaseCache.unitStoryEffectDic, databaseCache.unitStoryLoveDic) = dbTool.Pair;
                                 databaseCache.skillDataDic = dbTool.Dic3 ?? databaseCache.skillDataDic;
@@ -792,10 +903,16 @@ namespace PCRCaculator
                                 databaseCache.abyssEnemyParameterDic = dbTool.AbyssEnemyParameterDic ?? databaseCache.abyssEnemyParameterDic;
                                 databaseCache.labyrinthEnemyParameterDic = dbTool.LabyrinthEnemyParameterDic ?? databaseCache.labyrinthEnemyParameterDic;
                                 databaseCache.mirageEnemyParameterDic = dbTool.MirageEnemyParameterDic ?? databaseCache.mirageEnemyParameterDic;
+                                databaseCache.HatsuneSpecialBattleDic = dbTool.HatsuneSpecialBattleDic;
                                 databaseCache.secretDungeonWaveGroupDataDic = dbTool.SecretDungeonWaveGroupDataDic ?? databaseCache.secretDungeonWaveGroupDataDic;
                                 databaseCache.talentQuestWaveGroupDataDic = dbTool.TalentQuestWaveGroupDataDic ?? databaseCache.talentQuestWaveGroupDataDic;
                                 databaseCache.abyssWaveGroupDataDic = dbTool.AbyssWaveGroupDataDic ?? databaseCache.abyssWaveGroupDataDic;
                                 databaseCache.mirageWaveGroupDataDic = dbTool.MirageWaveGroupDataDic ?? databaseCache.mirageWaveGroupDataDic;
+                                databaseCache.dimensionFaultWaveGroupDataDic = masterRef.DimensionFaultWaveGroupDataDic;
+                                // Keep the environment from the same master as the wave before merging region data.
+                                const int dimensionFault = (int)eBattleCategory.DIMENSION_FAULT;
+                                var dimensionFaultExtraEffects = masterRef.ExtraEffectDataDic
+                                    .Where(p => p.Value.content_type == dimensionFault).ToArray();
                                 databaseCache.uniqueEquipmentDataDic = dbTool2.Dic9 ?? databaseCache.uniqueEquipmentDataDic;
                                 databaseCache.uniqueEquipment2DataDic = dbTool2.Dic92 ?? databaseCache.uniqueEquipment2DataDic;
                                 databaseCache.talentSkillNodeDic = dbTool.TalentSkillNodeDic ?? databaseCache.talentSkillNodeDic;
@@ -808,8 +925,7 @@ namespace PCRCaculator
                                 databaseCache.extraEffectDataDic = dbTool.ExtraEffectDataDic ?? databaseCache.extraEffectDataDic;
                                 databaseCache.talentQuestBattleEffectDic = dbTool.TalentQuestBattleEffectDic ?? databaseCache.talentQuestBattleEffectDic;
                                 databaseCache.abyssBattleEffectDic = dbTool.AbyssBattleEffectDic ?? databaseCache.abyssBattleEffectDic;
-                                databaseCache.abyssQuestFilterDic = dbTool.AbyssQuestFilterDic ?? databaseCache.abyssQuestFilterDic;
-                                databaseCache.abyssBossFilterDic = dbTool.AbyssBossFilterDic ?? databaseCache.abyssBossFilterDic;
+                                databaseCache.abyssPeriods = dbTool.AbyssPeriods ?? databaseCache.abyssPeriods;
                                 databaseCache.mirageBattleEffectDic = dbTool.MirageBattleEffectDic ?? databaseCache.mirageBattleEffectDic;
                                 databaseCache.mirageNemesisAreaDic = dbTool.MirageNemesisAreaDic ?? databaseCache.mirageNemesisAreaDic;
                                 databaseCache.UnitRoleDataDic = dbTool.UnitRoleDataDic ?? databaseCache.UnitRoleDataDic;
@@ -817,16 +933,18 @@ namespace PCRCaculator
                                 databaseCache.UnitRoleSlotDataDic = dbTool3.UnitRoleSlotDataDic ?? databaseCache.UnitRoleSlotDataDic;
                                 databaseCache.UnitRoleMasterySlotEnhanceDataDic = dbTool3.UnitRoleMasterySlotEnhanceDataDic ?? databaseCache.UnitRoleMasterySlotEnhanceDataDic;
 
-                                var connectRankDb = dbTool;
+                                // The character resource DB can predate ConnectRank even on a CN battle release.
+                                var connectRankDb = dbTool.ConnectRankStatusDic.Count > 0 ? dbTool : masterRef;
                                 databaseCache.ConnectRankStatusDic = connectRankDb.ConnectRankStatusDic ?? databaseCache.ConnectRankStatusDic;
                                 databaseCache.ConnectRankChartDic = connectRankDb.ConnectRankChartDic ?? databaseCache.ConnectRankChartDic;
                                 databaseCache.ConnectRankBonusList = connectRankDb.ConnectRankBonusList ?? databaseCache.ConnectRankBonusList;
-                                databaseCache.ConnectRankBoostDic = connectRankDb.ConnectRankBoostDic ?? databaseCache.ConnectRankBoostDic;
+                                databaseCache.ConnectRankBoostDic = masterRef.ConnectRankBoostDic ?? databaseCache.ConnectRankBoostDic;
                                 databaseCache.ConnectRankLimitCommonDic = connectRankDb.ConnectRankLimitCommonDic ?? databaseCache.ConnectRankLimitCommonDic;
                                 databaseCache.ConnectRankLimitItemDic = connectRankDb.ConnectRankLimitItemDic ?? databaseCache.ConnectRankLimitItemDic;
                                 databaseCache.ConnectRankEnhanceDic = connectRankDb.ConnectRankEnhanceDic ?? databaseCache.ConnectRankEnhanceDic;
                                 ConnectRankTempData.Instance.ClearCache();
 
+                                databaseCache.LabyrinthSkillActionReplaceDic = dbTool.LabyrinthSkillActionReplaceDic ?? databaseCache.LabyrinthSkillActionReplaceDic;
                                 databaseCache.LabyrinthEnhanceNodeDic = dbTool.LabyrinthEnhanceNodeDic ?? databaseCache.LabyrinthEnhanceNodeDic;
                                 databaseCache.LabyrinthEnhanceDataDic = dbTool.LabyrinthEnhanceDataDic ?? databaseCache.LabyrinthEnhanceDataDic;
                                 databaseCache.LabyrinthEnhanceInformationDic = dbTool.LabyrinthEnhanceInformationDic ?? databaseCache.LabyrinthEnhanceInformationDic;
@@ -846,19 +964,32 @@ namespace PCRCaculator
                                 databaseCache.skillNameAndDescribe_cn = dbTool3.Dic11 ?? databaseCache.skillNameAndDescribe_cn;
                                 databaseCache.skillActionDescribe_cn = dbTool3.Dic12 ?? databaseCache.skillActionDescribe_cn;
 
+                                databaseCache.SpSkillBaseIds = masterRef.SpSkillBaseIds;
                                 databaseCache.masterUnitSkillDataRf = masterRef.masterUnitSkillDataRf ?? databaseCache.masterUnitSkillDataRf;
                                 databaseCache.unitStoryEffectDic2 = (masterRef.Pair.Item2 ?? databaseCache.unitStoryEffectDic2);
                                 databaseCache.ereductionTable = masterRef.eReductions ?? databaseCache.ereductionTable;
+                                databaseCache.dodgeTpRecovery = masterRef.DodgeTpRecovery;
                                 databaseCache.tpRecoveryAttenuation = masterRef.TpRecoveryAttenuation ?? Array.Empty<RecoveryAttenuation>();
                                 databaseCache.lifeStealAttenuation = masterRef.LifeStealAttenuation ?? Array.Empty<RecoveryAttenuation>();
                                 databaseCache.rbs = masterRef.rbs ?? databaseCache.rbs;
+                                // The original Djeeta row also references CN skills (e.g. 1057022).
+                                static bool IsCnSkill(int id) => id / 100000 == 17 || id / 1000 == UnitData.JitaUnitId / 100;
+
+                                // JP uses 170101 for converted Djeeta. MZQ loads the 17xxxx characters from CN.
+                                if (masterRef != dbCN)
+                                {
+                                    if (dbCN.rbs != null)
+                                        databaseCache.rbs.OverrideWith(dbCN.rbs.Where(p => p.Key / 10000 == 17));
+                                    if (dbCN.Pair.Item2 != null)
+                                        databaseCache.unitStoryEffectDic2.OverrideWith(dbCN.Pair.Item2.Where(p => p.Key / 10000 == 17));
+                                }
 
                                 try
                                 {
                                     Task.WaitAll(
                                         Task.Run(() =>
                                         {
-                                            var filteredUnitRarity = dbTool3.Dic1?.Where(p => p.Key / 10000 == 17 || p.Key == 105701).ToList();
+                                            var filteredUnitRarity = dbTool3.Dic1?.Where(p => p.Key / 10000 == 17 || p.Key == UnitData.JitaUnitId).ToList();
                                             if (filteredUnitRarity != null) databaseCache.unitRarityDic.OverrideWith(filteredUnitRarity);
                                         }),
                                         Task.Run(() =>
@@ -873,25 +1004,27 @@ namespace PCRCaculator
                                         }),
                                         Task.Run(() =>
                                         {
-                                            var filteredSkillData = dbTool3.Dic3?.Where(p => p.Key / 100000 == 17).ToList();
+                                            var filteredSkillData = dbTool3.Dic3?.Where(p => IsCnSkill(p.Key)).ToList();
                                             if (filteredSkillData != null) databaseCache.skillDataDic.OverrideWith(filteredSkillData);
                                         }),
                                         Task.Run(() =>
                                         {
-                                            var filteredSkillAction = dbTool3.Dic4?.Where(p => p.Key / 10000000 == 17).ToList();
+                                            var filteredSkillAction = dbTool3.Dic4?.Where(p => IsCnSkill(p.Key / 100)).ToList();
                                             if (filteredSkillAction != null) databaseCache.skillActionDic.OverrideWith(filteredSkillAction);
                                         }),
                                         Task.Run(() =>
                                         {
                                             if (dbTool3.masterUnitSkillDataRf?.dict != null)
                                             {
-                                                var filteredMasterUnitSkill = dbTool3.masterUnitSkillDataRf.dict.Where(p => p.Key / 100000 == 17).ToList();
+                                                var filteredMasterUnitSkill = dbTool3.masterUnitSkillDataRf.dict.Where(p => IsCnSkill(p.Key)).ToList();
                                                 databaseCache.masterUnitSkillDataRf.dict.Remove(1701003); // old jp data
                                                 databaseCache.masterUnitSkillDataRf.dict.OverrideWith(filteredMasterUnitSkill);
                                             }
                                         }),
                                         Task.Run(() =>
                                         {
+                                            if (dbTool != dbTool2 && dbTool2.Dic5 != null)
+                                                databaseCache.allUnitAttackPatternDic.OverrideWith(dbTool2.Dic5);
                                             var filteredAllUnitAttackPattern = dbTool3.Dic5?.Where(p => p.Key / 1000000 == 17).ToList();
                                             if (filteredAllUnitAttackPattern != null) databaseCache.allUnitAttackPatternDic.OverrideWith(filteredAllUnitAttackPattern);
                                         }),
@@ -952,7 +1085,6 @@ namespace PCRCaculator
                                         Task.WaitAll(
                                             Task.Run(() => { if (dbTool2.Dic3 != null) databaseCache.skillDataDic.OverrideWith(dbTool2.Dic3, k => k > 2000000); }),
                                             Task.Run(() => { if (dbTool2.Dic4 != null) databaseCache.skillActionDic.OverrideWith(dbTool2.Dic4, k => k > 200000000); }),
-                                            Task.Run(() => { if (dbTool2.Dic5 != null) databaseCache.allUnitAttackPatternDic.OverrideWith(dbTool2.Dic5); }),
                                             Task.Run(() => { if (dbTool2.Dic6 != null) databaseCache.guildEnemyDatas.OverrideWith(dbTool2.Dic6); }),
                                             Task.Run(() => { if (dbTool2.Dic7 != null) databaseCache.enemyMPartsDic.OverrideWith(dbTool2.Dic7); }),
                                             Task.Run(() => databaseCache.summonEnemyParameters.OverrideWith(dbTool2.SummonEnemyParameters)),
@@ -992,90 +1124,14 @@ namespace PCRCaculator
                                     );
                                 }
                                 catch (AggregateException ex) { Debug.LogError($"补充数据覆盖部分失败（非致命）: {ex.InnerExceptions?.FirstOrDefault()?.Message}"); }
+
+                                foreach (var pair in databaseCache.extraEffectDataDic.Where(p => p.Value.content_type == dimensionFault).ToArray())
+                                    databaseCache.extraEffectDataDic.Remove(pair.Key);
+                                databaseCache.extraEffectDataDic.OverrideWith(dimensionFaultExtraEffects);
                             },
-                        () =>
-                        {
-                            dbTool.CloseDB();
-                            if (!ReferenceEquals(dbTool2ForCleanup, dbTool))
-                                dbTool2ForCleanup.CloseDB();
-                            if (!ReferenceEquals(dbTool3, dbTool) && !ReferenceEquals(dbTool3, dbTool2ForCleanup))
-                                dbTool3.CloseDB();
-                        });
-                    tasks.Add(dbDataTask);
+                        CloseDatabases);
+                    await dbDataTask;
                 }
-
-                /*string attackPatternStr = LoadJsonDatas("Datas/UnitAtttackPatternDic");
-                allUnitAttackPatternDic = JsonConvert.DeserializeObject<Dictionary<int, UnitAttackPattern>>(attackPatternStr);
-
-                string guildenemyDatasStr = MainManager.Instance.LoadJsonDatas("Datas/GuildEnemyDatas");
-                if (!string.IsNullOrEmpty(guildenemyDatasStr))
-                {
-                    gm.guildEnemyDatas = JsonConvert.DeserializeObject<Dictionary<int, Guild.GuildEnemyData>>(guildenemyDatasStr);
-                }
-                string enemyMParts = MainManager.Instance.LoadJsonDatas("Datas/EnemyMPartsDic");
-                gm.EnemyMPartsDic = JsonConvert.DeserializeObject<Dictionary<int, Elements.MasterEnemyMParts.EnemyMParts>>(enemyMParts);
-
-                string enemyDataDicTxt = MainManager.Instance.LoadJsonDatas("Datas/EnemyDataDic");
-                //Guild.GuildManager.EnemyDataDic = JsonConvert.DeserializeObject<Dictionary<int, EnemyData>>(enemyDataDicTxt);
-
-                Debug.LogError($"读取DB失败！{ex.Message}");*/
-
-
-                //LoadPlayerSettings();
-                //string prefabData = unitPrefabData.text;
-                //AllUnitPrefabData allUnitPrefabData = JsonConvert.DeserializeObject<AllUnitPrefabData>(prefabData);
-                //allUnitFirearmDatas = allUnitPrefabData.allUnitFirearmDatas;
-                //Debugtext.text += "\n成功加载" + allUnitFirearmDatas.Count + "个技能特效数据！";
-                //allUnitActionControllerDatas = allUnitPrefabData.allUnitActionControllerDatas;
-                //Debugtext.text += "\n成功加载" + allUnitActionControllerDatas.Count + "个角色预制体数据！";
-
-                // JSON数据加载计时
-                var jsonLoadStopwatch = System.Diagnostics.Stopwatch.StartNew();
-                // 更新 UI：开始加载 JSON 数据
-                var jsonLoadTasks = new[]
-                {
-                    // Task.Run(() => new { Key = "skillTime", Data = LoadJsonDatas("Datas/unitSkillTimeDic") }),
-                    Task.Run(() => new { Key = "nickName", Data = LoadJsonDatas("Datas/UnitNickNameDic") }),
-                    Task.Run(() => new { Key = "nickName2", Data = LoadJsonDatas("Datas/nickname") }),
-                    Task.Run(() => new { Key = "firearm", Data = LoadJsonDatas("Datas/AllUnitFirearmData") })
-                };
-
-                var jsonResults = await Task.WhenAll(jsonLoadTasks);
-
-                // JSON反序列化计时
-                var deserializationTasks = new List<Task>();
-
-                foreach (var result in jsonResults)
-                {
-                    switch (result.Key)
-                    {
-                        case "skillTime":
-                            deserializationTasks.Add(Task.Run(() =>
-                                allUnitSkillTimeDataDic = JsonConvert.DeserializeObject<Dictionary<int, UnitSkillTimeData>>(result.Data)));
-                            break;
-                        case "nickName":
-                            deserializationTasks.Add(Task.Run(() =>
-                                unitNickNameDic = JsonConvert.DeserializeObject<Dictionary<int, string>>(result.Data)));
-                            break;
-                        case "nickName2":
-                            deserializationTasks.Add(Task.Run(() =>
-                                unitNickNameDic2 = JsonConvert.DeserializeObject<Dictionary<int, string>>(result.Data)));
-                            break;
-                        case "firearm":
-                            if (!string.IsNullOrEmpty(result.Data))
-                            {
-                                deserializationTasks.Add(Task.Run(() =>
-                                    firearmData = JsonConvert.DeserializeObject<AllUnitFirearmData>(result.Data)));
-                            }
-                            break;
-                    }
-                }
-
-                tasks.AddRange(deserializationTasks);
-
-                jsonLoadStopwatch.Stop();
-                await Task.WhenAll(tasks);
-                Debug.Log($"加载json完成，耗时: {jsonLoadStopwatch.ElapsedMilliseconds}ms");
 
                 if (!loadedCache)
                 {
@@ -1111,36 +1167,15 @@ namespace PCRCaculator
                     else
                         Debug.LogWarning("数据库已在内存中完整加载，但因原坏缓存无法保留，本次跳过新缓存发布");
                 }
-
-
-                // 角色数据加载计时
-                try { wait?.SetMessage("加载角色数据..."); } catch { }
-                LoadUnitData();
-
-                ApplyPlayerSettingLimits(setLevelsToMaximum: true);
-                LoadFinished = true;
-                CreateShowUnitIDS();
-                wait?.Close();
-
-                // 数据就绪后开始后台预热图标 AB 包：每帧只载一个包（异步），预热完再点角色 / EX 装备 / BOSS 列表就不会卡
-#if UNITY_5_3_OR_NEWER
-                try { ABExTool.StartSpriteWarmup(); } catch (Exception warmException) { Debug.LogWarning($"启动图标预取失败: {warmException.Message}"); }
-#endif
-                
-                // 计时结束并输出
-                stopwatch.Stop();
-                var elapsedTime = stopwatch.ElapsedMilliseconds;
-                Debug.Log($"LoadAsync 执行完成，耗时: {elapsedTime}ms ({elapsedTime / 1000.0:F2}s)");
             }
-            catch (Exception e)
+            catch (Exception ex) when (fallback > 0 && !(ex is OperationCanceledException))
             {
-                // 异常情况下也要停止计时并输出
-                stopwatch.Stop();
-                var elapsedTime = stopwatch.ElapsedMilliseconds;
-                Debug.LogError($"LoadAsync 执行失败，耗时: {elapsedTime}ms，错误: {e}");
-                
-                try { wait?.SetMessage($"加载时发生致命错误:{e}，请重新打开！"); } catch { }
-                throw;
+                Debug.LogWarning($"国服自动更新失败，回退到可用版本 {fallback} 重试一次: {ex.Message}");
+                try { wait?.SetMessage($"正在回退到可用版本 {fallback}..."); } catch { }
+                Version.useQA = false;
+                Version.BossVersionCN = fallback;
+                databaseCache = new DatabaseCache();
+                await LoadDatabaseAsync(wait, false);
             }
         }
 
@@ -1390,6 +1425,7 @@ namespace PCRCaculator
         public bool TryGetEnemyParameter(int enemyId, out EnemyData enemyData)
         {
             return EnemyDataDic.TryGetValue(enemyId, out enemyData)
+                || databaseCache.EventBattles.Enemies.TryGetValue(enemyId, out enemyData)
                 || LabyrinthEnemyParameterDic.TryGetValue(enemyId, out enemyData)
                 || MirageEnemyParameterDic.TryGetValue(enemyId, out enemyData)
                 || AbyssEnemyParameterDic.TryGetValue(enemyId, out enemyData)
@@ -1408,6 +1444,8 @@ namespace PCRCaculator
                     return data.unitName;
                 return $"召唤物";
             }
+            if (databaseCache.EventBattles.Enemies.TryGetValue(unitid, out var eventEnemy))
+                return eventEnemy.name;
             if (EnemyDataDic.TryGetValue(unitid, out var data2))
                 return data2.name;
             if (TowerEnemyParameterDic.TryGetValue(unitid, out var data3))
@@ -1704,10 +1742,14 @@ namespace PCRCaculator
         ///闪避时加TP的比率
         /// </summary>
         /// <returns></returns>
-        internal float GetDodgeTPRecoveryRatio()
+        internal float GetDodgeTPRecoveryRatio(TempData battle)
         {
-            return 0;
+            var ratios = databaseCache.dodgeTpRecovery;
+            if (ratios == null || ratios.Count == 0) return 0f;
+            int systemId = MyGameCtrl.GetBattleSystemId(battle);
+            return ratios.TryGetValue(systemId, out var ratio) ? ratio : 0f;
         }
+
         public int GetMotionType(int unitid, int skinid)
         {
             if (skinid == 170361 || unitid == 170301)
@@ -1716,12 +1758,12 @@ namespace PCRCaculator
         }
         public List<extra_effect_unit_group> GetListWithGroupId(int groupId)
         {
-            return ExtraEffectUnitGroupDic.ContainsKey(groupId) ? ExtraEffectUnitGroupDic[groupId] : null;
+            return ExtraEffectUnitGroupDic.TryGetValue(groupId, out var group) ? group : new List<extra_effect_unit_group>();
         }
 #if UNITY_5_3_OR_NEWER
         public async Task SendPostRequestAsync2(Action onComplete)
         {
-            const string app_ver = "11.7.2"; // change this when the app version changes
+            const string app_ver = "12.6.1"; // change this when the app version changes
             using UnityWebRequest www = new UnityWebRequest(Url2, UnityWebRequest.kHttpVerbPOST);
             byte[] postData = System.Text.Encoding.UTF8.GetBytes("{\"viewer_id\": \"0\"}");
 

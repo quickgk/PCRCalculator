@@ -76,7 +76,7 @@ namespace Elements
             attackFieldData.EffectId = ActionDetail2;
             attackFieldData.TargetList = new List<BasePartsData>();
             attackFieldData.TargetSet = new HashSet<BasePartsData>();
-            attackFieldData.Value = num;
+            attackFieldData.Value = num * _source.GetSkillDamageRateMultiplier(_skill);
             attackFieldData.DamageType = eDamageType;
             attackFieldData.ActionId = ActionId;
             attackFieldData.Skill = _skill;
@@ -84,7 +84,7 @@ namespace Elements
             attackFieldData.UniqueEffectPrefab = gameObject1;
             attackFieldData.UniqueEffectPrefabLeft = gameObject2;
             attackFieldData.EnergyChargeMultiple = EnergyChargeMultiple;
-            attackFieldData.AbsorberValue = battleManager.KIHOGJBONDH;
+            attackFieldData.AbsorberValue = battleManager.AbsorberValue;
             attackFieldData.IsWeakTypeDamage = ActionDetail1 == 5;
             attackFieldData.IsEnvironmentAbnormalState = IsEnvironmentAbnormalState;
             attackFieldData.onExec = action;
@@ -93,7 +93,7 @@ namespace Elements
             battleManager.ExecField(attackFieldData, ActionId);
         }
 
-        public override void SetLevel(float _level)
+        public override void SetLevel(int _level)
         {
             base.SetLevel(_level);
             Value[eValueNumber.VALUE_1] = MasterData.action_value_1 + MasterData.action_value_2 * _level;

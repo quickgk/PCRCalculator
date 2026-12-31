@@ -8,7 +8,11 @@ namespace Elements
 
     public eEffectType EffectType { get; set; }
 
+#if DONT_USE_EX
     public double Value { get; set; }
+#else
+    public DoubleWithEx Value { get; set; } = 0d;
+#endif
 
     public bool IsMagic { get; set; }
 
@@ -33,7 +37,7 @@ namespace Elements
     {
       int index = 0;
       for (int count = TargetList.Count; index < count; ++index)
-                TargetList[index].Owner.SetRecovery(BattleUtil.DoubleToLong(Value), 0, IsMagic ? UnitCtrl.eInhibitHealType.MAGIC : UnitCtrl.eInhibitHealType.PHYSICS, TargetList[index].Owner, _healDownValue: UnitCtrl.GetHealDownValue(Source), _target: TargetList[index], _releaseToad: true);
+                TargetList[index].Owner.SetRecovery(BattleUtil.DoubleToLong(Value), 0, IsMagic ? UnitCtrl.eInhibitHealType.MAGIC : UnitCtrl.eInhibitHealType.PHYSICS, TargetList[index].Owner, _healDownValue: Source.GetHealDownValue(), _target: TargetList[index], _releaseToad: true);
 
             //this.TargetList[index].Owner.SetRecovery((int) this.Value, this.IsMagic ? UnitCtrl.eInhibitHealType.MAGIC : UnitCtrl.eInhibitHealType.PHYSICS, this.TargetList[index].Owner, _target: this.TargetList[index]);
     }
