@@ -733,9 +733,10 @@ namespace PCRCaculator.SQL
 
     }
 
-    public sealed class SQLData : SQLiteTool
+    public sealed partial class SQLData : SQLiteTool
     {
         private Dictionary<int, List<unit_rarity>> rarityDic;
+        internal Dictionary<int, int> UnlockSkillRanks { get; private set; }
         private Dictionary<int, unit_skill_data> unitSkillDataDic;
         private Dictionary<int, List<unit_attack_pattern>> unitAttackPatternDic;
         private Dictionary<int, List<unit_promotion>> equipDic;
@@ -743,6 +744,7 @@ namespace PCRCaculator.SQL
         private Dictionary<int, unit_data> unitDic;
         private Dictionary<int, unit_enemy_data> dic1;
         private Dictionary<int, equipment_enhance_rate> dic2;
+        public Dictionary<int, hatsune_special_battle> HatsuneSpecialBattleDic { get; private set; }
         private Dictionary<int, wave_group_data> waveDic;
         public (Dictionary<int, UnitStoryData>, Dictionary<int, List<int>>, Dictionary<int, int>) Pair { get; private set; }
         public Dictionary<int, UnitRarityData> Dic1 { get; private set; }
@@ -762,20 +764,22 @@ namespace PCRCaculator.SQL
         public Dictionary<int, WaveGroupDataBase> TalentQuestWaveGroupDataDic { get; private set; }
         public Dictionary<int, EnemyData> AbyssEnemyParameterDic { get; private set; }
         public Dictionary<int, WaveGroupDataBase> AbyssWaveGroupDataDic { get; private set; }
-        public Dictionary<int, int> AbyssQuestFilterDic { get; private set; }
-        public Dictionary<int, int> AbyssBossFilterDic { get; private set; }
+        public List<AbyssPeriod> AbyssPeriods { get; private set; }
         public Dictionary<int, EnemyData> LabyrinthEnemyParameterDic { get; private set; }
         public Dictionary<int, EnemyData> MirageEnemyParameterDic { get; private set; }
         public Dictionary<int, WaveGroupDataBase> MirageWaveGroupDataDic { get; private set; }
         public Dictionary<int, WaveGroupDataBase> LabyrinthWaveGroupDataDic { get; private set; }
+        public Dictionary<int, WaveGroupDataBase> DimensionFaultWaveGroupDataDic { get; private set; }
         public Dictionary<int, SkillData> Dic3 { get; private set; }
         public Dictionary<int, SkillAction> Dic4 { get; private set; }
         public Dictionary<int, UnitAttackPattern> Dic5 { get; private set; }
+        public Dictionary<int, int> SpSkillBaseIds { get; private set; }
         public Elements.MasterUnitSkillDataRf masterUnitSkillDataRf { get; private set; }
         public Dictionary<int, GuildEnemyData> Dic6 { get; private set; }
         public Dictionary<int, MasterEnemyMParts.EnemyMParts> Dic7 { get; private set; }
         public Dictionary<int, ailment_data> AilmentDataDic { get; private set; }
         public Dictionary<int, int[]> resistDataDic { get; private set; }
+        public Battle.MasterResistVariationData ResistVariationData { get; private set; }
         public Dictionary<int, EquipmentData> Dic8 { get; private set; }
         public Dictionary<int, unique_equip_enhance_rate[]> Dic9 { get; private set; }
         public Dictionary<int, unique_equip_enhance_rate[]> Dic92 { get; private set; }
@@ -783,10 +787,21 @@ namespace PCRCaculator.SQL
         public Dictionary<int, string> ExEquipmentName_cn { get; private set; }
         public Dictionary<int, string[]> Dic11 { get; private set; }
         public Dictionary<int, string> Dic12 { get; private set; }
+        public Dictionary<int, float> DodgeTpRecovery { get; private set; } = new();
         public RecoveryAttenuation[] TpRecoveryAttenuation { get; private set; }
         public RecoveryAttenuation[] LifeStealAttenuation { get; private set; }
         public List<EReduction> eReductions { get; private set; }
         public Dictionary<int, Dictionary<int, ex_equipment_data>[]> unitExEquips { get; private set; }
+        [Table("unit_conversion")]
+        private class UnitConversionRow
+        {
+            public int unit_id { get; set; }
+            public int original_unit_id { get; set; }
+        }
+
+        public Dictionary<int, chara_identity> charaIdentities { get; private set; }
+        public Dictionary<int, List<reference_chara_type_group>> charaTypeGroups { get; private set; }
+        public Dictionary<int, int> originalUnitIds { get; private set; }
         public Dictionary<int, List<extra_effect_unit_group>> extraEffectUnitGroupDic { get; private set; }
         public Dictionary<int, TalentSkillNode> TalentSkillNodeDic { get; private set; }
         public Dictionary<int, team_skill_title> TalentSkillTitleDic { get; private set; }
@@ -811,9 +826,11 @@ namespace PCRCaculator.SQL
         public Dictionary<int, connect_rank_limit_common> ConnectRankLimitCommonDic { get; private set; }
         public Dictionary<int, List<connect_rank_limit_item>> ConnectRankLimitItemDic { get; private set; }
         public Dictionary<int, List<connect_rank_enhance>> ConnectRankEnhanceDic { get; private set; }
+        public Dictionary<int, SkillAction> LabyrinthSkillActionReplaceDic { get; private set; }
         public Dictionary<int, labyrinth_enhance_node> LabyrinthEnhanceNodeDic { get; private set; }
         public Dictionary<int, labyrinth_enhance_data> LabyrinthEnhanceDataDic { get; private set; }
         public Dictionary<int, labyrinth_enhance_information> LabyrinthEnhanceInformationDic { get; private set; }
+        public bool NewAllLogBarrierEnabled { get; private set; }
         public Dictionary<int, labyrinth_quest_data> LabyrinthQuestDataDic { get; private set; }
         public Dictionary<int, labyrinth_difficulty_effect> LabyrinthDifficultyEffectDic { get; private set; }
         public Dictionary<int, labyrinth_difficulty_enemy_data> LabyrinthDifficultyEnemyDataDic { get; private set; }
@@ -881,15 +898,38 @@ namespace PCRCaculator.SQL
             return limit;
         }
 
+        internal void LoadSpecialBattlePurposes()
+        {
+            HatsuneSpecialBattleDic = GetOptionalDatasDic<hatsune_special_battle>(
+                row => row.wave_group_id, row => row.wave_group_id > 0);
+        }
+
+        internal void LoadResistVariationData()
+        {
+            ResistVariationData = new Battle.MasterResistVariationData();
+            foreach (var row in ReadDatas<resist_variation_data>(null, allowMissingSchema: true,
+                         query: "SELECT resist_variation_id, value_1, value_2, value_3, value_4 FROM resist_variation_data"))
+            {
+                ResistVariationData.Add(row.resist_variation_id, new Battle.ResistVariationData(
+                    row.resist_variation_id, row.value_1, row.value_2, row.value_3, row.value_4));
+            }
+        }
+
         internal void LoadRecoveryAttenuation()
         {
+            DodgeTpRecovery = ReadDatas<dodge_tp_recovery>(null, allowMissingSchema: true,
+                query: "SELECT system_id, recovery_ratio FROM dodge_tp_recovery")
+                .ToDictionary(row => row.system_id, row => (float)row.recovery_ratio);
             TpRecoveryAttenuation = ReadRecoveryTiers<tp_recovery_at>();
             LifeStealAttenuation = ReadRecoveryTiers<hp_drain_at>();
+            NewAllLogBarrierEnabled = ReadDatas<labyrinth_setting>(null, allowMissingSchema: true,
+                query: "SELECT setting_id FROM labyrinth_setting WHERE setting_id = 10 LIMIT 1").Length != 0;
         }
 
         // TRAP: this method uses thread static field, so make sure not to run the method two times at once
         public Task ParallelGetAll()
         {
+            bool useRankSnapshot = false;
             var rarityDicTask = Task.Run(() =>
             {
                 rarityDic = GetDatasDicList<unit_rarity>(a => a.unit_id, a => a.unit_id <= 499999);
@@ -897,6 +937,8 @@ namespace PCRCaculator.SQL
             var unitSkillDataDicTask = Task.Run(() =>
             {
                 unitSkillDataDic = GetDatasDic<unit_skill_data>(a => a.unit_id);
+                UnlockSkillRanks = GetOptionalDatas<unlock_skill_data>()
+                    .ToDictionary(row => row.unlock_skill, row => row.promotion_level);
             });
             var unitAttackPatternDicTask = Task.Run(() =>
             {
@@ -925,6 +967,7 @@ namespace PCRCaculator.SQL
             });
             var waveDicTask = Task.Run(() =>
             {
+                LoadSpecialBattlePurposes();
                 waveDic = GetDatasDic<wave_group_data>(a => a.wave_group_id);
             });
             var enemyTalentWeaknessTask = Task.Run(() =>
@@ -968,7 +1011,7 @@ namespace PCRCaculator.SQL
             tasks.Add(
                 DatabaseCacheContract.RunAfterSuccessAsync(
                     Task.WhenAll(dic1Task, unitSkillDataDicTask, unitAttackPatternDicTask),
-                    () => LabyrinthEnemyParameterDic = GetLabyrinthEnemyDataDic()));
+                    () => LabyrinthEnemyParameterDic = GetEventEnemyDataDic<labyrinth_enemy_parameter>()));
             tasks.Add(
                 DatabaseCacheContract.RunAfterSuccessAsync(
                     Task.WhenAll(dic1Task, unitSkillDataDicTask, unitAttackPatternDicTask),
@@ -981,6 +1024,7 @@ namespace PCRCaculator.SQL
                 Task.Run(() => AilmentDataDic = GetDatasDic<ailment_data>(a => a.ailment_id)));
             tasks.Add(
                 Task.Run(() => resistDataDic = ReadResistDataByAilmentId()));
+            tasks.Add(Task.Run(LoadResistVariationData));
             tasks.Add(
                 Task.Run(() => TalentFormationDic = GetTalentFormationData()));
             tasks.Add(
@@ -1065,9 +1109,22 @@ namespace PCRCaculator.SQL
                         };
                     }, optional: true)));
             tasks.Add(
+                Task.Run(() => DimensionFaultWaveGroupDataDic = GetWaveGroupDataDic<tdf_wave_group_data>(
+                    data => data.wave_group_id,
+                    data => data.wave_group_id,
+                    (data, index) => index switch
+                    {
+                        1 => data.enemy_id_1,
+                        2 => data.enemy_id_2,
+                        3 => data.enemy_id_3,
+                        4 => data.enemy_id_4,
+                        5 => data.enemy_id_5,
+                        _ => 0,
+                    }, optional: true)));
+            tasks.Add(
                 Task.Run(() => Dic3 = GetSkillDataDic()));
             tasks.Add(
-                Task.Run(() => Dic4 = GetSkillActionDic()));
+                Task.Run(() => Dic4 = GetSkillActionDic(GetDatas<skill_action>())));
             tasks.Add(DatabaseCacheContract.RunAfterSuccessAsync(
                 unitAttackPatternDicTask,
                 () => Dic5 = GetUnitAttackPatternDic()));
@@ -1079,10 +1136,12 @@ namespace PCRCaculator.SQL
             tasks.Add(DatabaseCacheContract.RunAfterSuccessAsync(
                 dic2Task,
                 () => Dic8 = GetEquipmentData()));
-            tasks.Add(
-                Task.Run(() => Dic9 = GetUEQData()));
-            tasks.Add(
-                Task.Run(() => Dic92 = GetUEQ2Data()));
+            tasks.Add(DatabaseCacheContract.RunAfterSuccessAsync(
+                dic2Task,
+                () => Dic9 = GetUEQData(1)));
+            tasks.Add(DatabaseCacheContract.RunAfterSuccessAsync(
+                dic2Task,
+                () => Dic92 = GetUEQData(2)));
             tasks.Add(
                 Task.Run(() => Pair = GetUnitStoryData()));
             tasks.Add(
@@ -1118,9 +1177,7 @@ namespace PCRCaculator.SQL
             tasks.Add(
                 Task.Run(() => AbyssBattleEffectDic = GetOptionalDatasDic<abyss_battle_effect>(a => a.id)));
             tasks.Add(
-                Task.Run(() => AbyssQuestFilterDic = GetAbyssQuestFilteredDic()));
-            tasks.Add(
-                Task.Run(() => AbyssBossFilterDic = GetAbyssBossFilteredDic()));
+                Task.Run(() => AbyssPeriods = GetAbyssPeriods()));
             tasks.Add(
                 Task.Run(() => MirageBattleEffectDic = GetOptionalDatasDic<mirage_battle_effect>(a => a.id)));
             tasks.Add(
@@ -1160,6 +1217,8 @@ namespace PCRCaculator.SQL
             }));
             tasks.Add(
                 Task.Run(() => LabyrinthEnhanceNodeDic = GetOptionalDatasDic<labyrinth_enhance_node>(a => a.node_id)));
+            tasks.Add(Task.Run(() => LabyrinthSkillActionReplaceDic =
+                GetSkillActionDic(GetOptionalDatas<labyrinth_skill_action_replace>())));
             tasks.Add(
                 Task.Run(() => LabyrinthEnhanceDataDic = GetOptionalDatasDic<labyrinth_enhance_data>(a => a.effect_id)));
             tasks.Add(
@@ -1196,6 +1255,8 @@ namespace PCRCaculator.SQL
             }));
             tasks.Add(Task.Run(() =>
             {
+                SpSkillBaseIds = GetOptionalDatas<spskill_lv_initialize_data>()
+                    .ToDictionary(row => row.initialize_skill_id, row => row.base_skill_id);
                 masterUnitSkillDataRf = new MasterUnitSkillDataRf();
                 masterUnitSkillDataRf.dict = GetOptionalDatas<MasterUnitSkillDataRf.UnitSkillDataRf>()
                     .GroupBy(x => x.skill_id)
@@ -1206,7 +1267,7 @@ namespace PCRCaculator.SQL
             {
                 var enhanceLevel = GetOptionalDatas<ex_equipment_enhance_data>()
                     .GroupBy(x => x.rarity)
-                    .ToDictionary(g => g.Key, g => g.Max(x => x.enhance_level));
+                    .ToDictionary(g => g.Key, g => (max: g.Max(x => x.enhance_level), count: g.Count()));
 
                 var subStatusGroupData = GetOptionalDatas<ex_equipment_sub_status_group>();
                 var subStatusGroups = subStatusGroupData != null ?
@@ -1218,6 +1279,15 @@ namespace PCRCaculator.SQL
                 var subStatuses = subStatusesData != null ?
                     subStatusesData.GroupBy(x => x.group_id)
                     .ToDictionary(g => g.Key, g => g.ToDictionary(x => x.status, x => x.values)) : new Dictionary<int, Dictionary<int, int[]>>();
+
+                var exceedGroups = GetOptionalDatas<ex_equip_5_exceed_limit_group>()
+                    .ToDictionary(row => row.ex_equipment_id);
+                var exceedStatus = GetOptionalDatas<ex_equip_5_exceed_limit_status>()
+                    .GroupBy(row => row.status_group_id)
+                    .ToDictionary(group => group.Key, group => group.ToDictionary(row => row.rank));
+                var exceedSkills = GetOptionalDatas<ex_equip_5_exceed_limit_skill>()
+                    .GroupBy(row => row.group_id)
+                    .ToDictionary(group => group.Key, group => group.ToDictionary(row => row.rank, row => row.skill_id));
 
                 var categories = GetOptionalDatas<ex_equipment_data>()
                     // .Where(x => x.clan_battle_equip_flag)
@@ -1238,7 +1308,16 @@ namespace PCRCaculator.SQL
                                 }
                             }
                         }
-                        return x.SetEnhanceLevelMax(enhanceLevel[x.rarity]);
+                        if (exceedGroups.TryGetValue(x.ex_equipment_id, out var exceed))
+                        {
+                            exceedStatus.TryGetValue(exceed.status_group_id, out x.exceedStatus);
+                            exceedSkills.TryGetValue(exceed.skill_group_id, out x.exceedSkills);
+                        }
+                        else if (x.rarity == 5 && exceedGroups.Count == 0)
+                        {
+                            useRankSnapshot |= ExEquipmentRankSnapshot.Apply(x);
+                        }
+                        return x.SetEnhanceLevelMax(enhanceLevel[x.rarity].max, enhanceLevel[x.rarity].count);
                     })
                     .GroupBy(x => x.category)
                     .ToDictionary(g => g.Key,
@@ -1255,26 +1334,37 @@ namespace PCRCaculator.SQL
                             categories.TryGetValue(x.slot_category_3, out var val3) ? val3 : empty,
                         });
 
+                charaIdentities = GetOptionalDatasDic<chara_identity>(row => row.unit_id);
+                charaTypeGroups = GetOptionalDatas<reference_chara_type_group>()
+                    .GroupBy(row => row.group_id)
+                    .ToDictionary(g => g.Key, g => g.ToList());
+                originalUnitIds = GetOptionalDatas<UnitConversionRow>()
+                    .ToDictionary(x => x.unit_id, x => x.original_unit_id);
                 extraEffectUnitGroupDic = GetOptionalDatas<extra_effect_unit_group>()
                     .GroupBy(x => x.group_id)
                     .ToDictionary(g => g.Key, g => g.ToList());
             }));
-            return Task.WhenAll(tasks);
+            return DatabaseCacheContract.RunAfterSuccessAsync(Task.WhenAll(tasks), () =>
+            {
+                if (useRankSnapshot) ExEquipmentRankSnapshot.AddSkills(Dic3, Dic4);
+            });
         }
 
         private Dictionary<int, UnitRarityData> GetUnitRarityData()
         {
             var dic = new Dictionary<int, UnitRarityData>();
+            var unlocks = GetOptionalDatas<unlock_rarity_6>().ToLookup(row => row.unit_id);
+            var conversions = GetOptionalDatasDic<unit_conversion>(row => row.original_unit_id);
             foreach (var pair in rarityDic)
             {
                 List<int[]> eq = new List<int[]>();
-                List<BaseData> datas1 = new List<BaseData>();
+                var datas1 = new List<double[]>();
                 try
                 {
                     foreach (var t2 in equipDic[pair.Key])
                         eq.Add(t2.GetEquips());
                     foreach (var t3 in rankStateDic[pair.Key])
-                        datas1.Add(t3.GetBaseData());
+                        datas1.Add(t3.GetRawValues());
                     //eq.RemoveAt(eq.Count - 1);
                     //datas1.RemoveAt(datas1.Count - 1);
                 }
@@ -1312,12 +1402,27 @@ namespace PCRCaculator.SQL
                     detailData = new UnitDetailData();
                     continue;
                 }
-                UnitSkillData skillData = new UnitSkillData();
-                unit_skill_data sk = unitSkillDataDic[pair.Key];
-                if (pair.Key == 105701)
+                UnitSkillData skillData = GetUnitSkillData(pair.Key);
+                var d1 = new List<double[]>();
+                var d2 = new List<double[]>();
+                foreach (var t6 in pair.Value)
                 {
-                    sk = unitSkillDataDic.TryGetValue(170301, out var val) ? val : unitSkillDataDic[170101];
+                    d1.Add(t6.GetRawValues());
+                    d2.Add(t6.GetBaseDataGrowth());
                 }
+                UnitRarityData rarityData = new UnitRarityData(pair.Key, d1, d2, rankData, detailData, skillData);
+                if (conversions.TryGetValue(pair.Key, out var conversion))
+                    rarityData.conversionSkillData = GetUnitSkillData(conversion.unit_id);
+                rarityData.unlockRarity6 = unlocks[pair.Key].ToArray();
+                dic.Add(pair.Key, rarityData);
+            }
+
+            return dic;
+
+            UnitSkillData GetUnitSkillData(int id)
+            {
+                var skillData = new UnitSkillData();
+                var sk = unitSkillDataDic[id];
                 skillData.UB = sk.union_burst;
                 skillData.UB_ev = sk.union_burst_evolution;
                 skillData.skill_1 = sk.main_skill_1;
@@ -1354,22 +1459,12 @@ namespace PCRCaculator.SQL
                 skillData.SPskill_4 = sk.sp_skill_4;
                 skillData.SPskill_5 = sk.sp_skill_5;
                 skillData.SPUB = sk.sp_union_burst;
-                unit_attack_pattern pattern = unitAttackPatternDic[pair.Key][0];
+                unit_attack_pattern pattern = unitAttackPatternDic[id][0];
                 skillData.loopStart = pattern.loop_start;
                 skillData.loopEnd = pattern.loop_end;
                 skillData.atkPatterns = pattern.GetAllPatterns().ToArray();
-                List<BaseData> d1 = new List<BaseData>();
-                var d2 = new List<double[]>();
-                foreach (var t6 in pair.Value)
-                {
-                    d1.Add(t6.GetBaseData());
-                    d2.Add(t6.GetBaseDataGrowth());
-                }
-                UnitRarityData rarityData = new UnitRarityData(pair.Key, d1, d2, rankData, detailData, skillData);
-                dic.Add(pair.Key, rarityData);
+                return skillData;
             }
-
-            return dic;
         }
         private Dictionary<int, SkillData> GetSkillDataDic()
         {
@@ -1380,16 +1475,15 @@ namespace PCRCaculator.SQL
             foreach (var dd in list)
             {
                 SkillData sk = new SkillData(dd.skill_id, dd.name, dd.skill_type,
-                    dd.skill_area_width, (float)dd.skill_cast_time, dd.GetAllActionIDs().ToArray(),
+                    dd.skill_area_width, dd.skill_cast_time, dd.boss_ub_cool_time, dd.GetAllActionIDs().ToArray(),
                     dd.GetAllDependActionIDs().ToArray(), dd.description, dd.icon_type);
                 dic.Add(sk.skillid, sk);
             }
             return dic;
         }
-        private Dictionary<int, SkillAction> GetSkillActionDic()
+        private static Dictionary<int, SkillAction> GetSkillActionDic(IEnumerable<skill_action> list)
         {
             Dictionary<int, SkillAction> dic = new Dictionary<int, SkillAction>();
-            var list = GetDatas<skill_action>();
             foreach (var dd in list)
             {
                 SkillAction action = new SkillAction(dd.action_id, dd.class_id,
@@ -1816,17 +1910,21 @@ namespace PCRCaculator.SQL
             }
             return dic;
         }
-        private Dictionary<int, EnemyData> GetLabyrinthEnemyDataDic()
+        private Dictionary<int, EnemyData> GetEventEnemyDataDic<T>(Dictionary<int, int> missingUnits = null, string query = null) where T : labyrinth_enemy_parameter, new()
         {
             Dictionary<int, EnemyData> dic = new Dictionary<int, EnemyData>();
 
-            var list = GetOptionalDatas<labyrinth_enemy_parameter>();
+            var list = ReadDatas<T>(null, allowMissingSchema: true, query: query);
             if (list is not null)
             {
                 foreach (var dd in list)
                 {
-                    if (!dic1.ContainsKey(dd.unit_id))
+                    if (!dic1.ContainsKey(dd.unit_id) || !unitSkillDataDic.ContainsKey(dd.unit_id)
+                        || !unitAttackPatternDic.ContainsKey(dd.unit_id))
+                    {
+                        missingUnits?.Add(dd.enemy_id, dd.unit_id);
                         continue;
+                    }
 
                     EnemyData e = new EnemyData();
                     e.enemy_id = dd.enemy_id;
@@ -1868,8 +1966,6 @@ namespace PCRCaculator.SQL
                     detailData.comment = tp2.comment;
                     e.detailData = detailData;
                     EnemySkillData skillData = new EnemySkillData();
-
-                    if (!unitSkillDataDic.ContainsKey(e.unit_id) || !unitAttackPatternDic.ContainsKey(e.unit_id)) continue;
 
                     var skList = unitSkillDataDic[e.unit_id];
                     skillData.UB = skList.union_burst;
@@ -1933,74 +2029,51 @@ namespace PCRCaculator.SQL
                 equipment.equipmentEnhancePoint = dd.equipment_enhance_point;
                 equipment.salePrice = dd.sale_price;
                 equipment.requireLevel = dd.require_level;
-                equipment.data = dd.GetBaseData();
-                equipment.data_rate = dic2.ContainsKey(dd.equipment_id) ? dic2[dd.equipment_id].GetBaseData() : new BaseData();
+                equipment.data = dd;
+                equipment.data_rate = dic2.TryGetValue(dd.equipment_id, out var rate) ? rate : new DbBaseData();
                 dic.Add(dd.equipment_id, equipment);
             }
             return dic;
         }
 
-        private Dictionary<int, unique_equip_enhance_rate[]> GetUEQData()
+        private Dictionary<int, unique_equip_enhance_rate[]> GetUEQData(int slot)
         {
-            var dic = GetDatasDic<unit_unique_equipment>(
-                x => x.equip_id)?.ToDictionary(p => p.Key, p => p.Value as unit_unique_equip);
-
-            dic = dic ?? GetDatasDic<unit_unique_equip>(x => x.equip_id);
+            var slots = GetOptionalDatas<unit_unique_equipment>();
+            var dic = slots.Length > 0
+                ? slots.ToDictionary(x => x.equip_id, x => (unit_unique_equip)x)
+                : GetDatasDic<unit_unique_equip>(x => x.equip_id);
 
             var basearr = GetDatasDic<unique_equipment_data>(x => x.equipment_id);
 
-            return Combine(GetDatas<unique_equip_enhance_rate>(), GetDatas<unique_equipment_enhance_rate>())
-                .GroupBy(x => x.equipment_id)
-                .Where(x => dic.TryGetValue(x.Key, out var val) && val.equip_slot == 1)
-                .ToDictionary(x => dic[x.Key].unit_id, x => x.OrderBy(x => x.min_lv).Select(x =>
-                {
-                    x.baseData = basearr[x.equipment_id];
-                    return x;
-                }).ToArray());
-        }
-
-        private Dictionary<int, unique_equip_enhance_rate[]> GetUEQ2Data()
-        {
-            var dic = GetDatasDic<unit_unique_equipment>(
-                x => x.equip_id)?.ToDictionary(p => p.Key, p => p.Value as unit_unique_equip);
-
-            dic = dic ?? GetDatasDic<unit_unique_equip>(x => x.equip_id);
-
-            var basearr = GetDatasDic<unique_equipment_data>(x => x.equipment_id);
-
-            return Combine(GetDatas<unique_equip_enhance_rate>(), GetDatas<unique_equipment_enhance_rate>())
-                .GroupBy(x => x.equipment_id)
-                .Where(x => dic.TryGetValue(x.Key, out var val) && val.equip_slot == 2)
-                .ToDictionary(x => dic[x.Key].unit_id, x => x.OrderBy(x => x.min_lv).Select(x =>
-                {
-                    x.baseData = basearr[x.equipment_id];
-                    return x;
-                }).ToArray());
-        }
-
-        private IEnumerable<unique_equip_enhance_rate> Combine(unique_equip_enhance_rate[] a, unique_equipment_enhance_rate[] b)
-        {
-            if (a == null)
+            if (slot == 1)
             {
-                foreach (var x in b)
-                {
-                    yield return x;
-                }
-                yield break;
+                foreach (var row in GetOptionalDatas<ex_unique_equipment_1>())
+                    if (basearr.TryGetValue(row.equipment_id, out var equipment))
+                        equipment.specialization = row;
             }
 
-            var set = new HashSet<int>();
+            // The old level bonus table is no longer read by clients with the specialization schema.
+            var bonuses = ReadDatas<unique_equipment_bonus>(null, allowMissingSchema: true,
+                query: "SELECT * FROM unique_equipment_bonus WHERE NOT EXISTS " +
+                       "(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ex_unique_equipment_1')");
+            foreach (var group in bonuses.GroupBy(b => b.equipment_id))
+                if (basearr.TryGetValue(group.Key, out var item))
+                    item.bonuses = group.ToArray();
 
-            foreach (var x in a)
-            {
-                yield return x;
-                set.Add(x.equipment_id);
-            }
-
-            foreach (var x in b)
-            {
-                if (!set.Contains(x.equipment_id)) yield return x;
-            }
+            var rates = GetOptionalDatas<unique_equip_enhance_rate>()
+                .Concat(GetOptionalDatas<unique_equipment_enhance_rate>())
+                .ToLookup(x => x.equipment_id);
+            return basearr.Values
+                .Where(item => dic.TryGetValue(item.equipment_id, out var val) && val.equip_slot == slot)
+                .ToDictionary(item => dic[item.equipment_id].unit_id, item =>
+                {
+                    int id = item.equipment_id;
+                    dic2.TryGetValue(id, out item.normalRate);
+                    // 只有普通成长或无成长的专武也需要保留基础属性。
+                    var rows = rates[id].DefaultIfEmpty(new unique_equip_enhance_rate { equipment_id = id, isBaseOnly = true }).ToArray();
+                    foreach (var row in rows) row.baseData = item;
+                    return rows;
+                });
         }
 
         private Dictionary<int, string> GetExEquipmentName_cn()
@@ -2377,43 +2450,28 @@ namespace PCRCaculator.SQL
             return UnitRoleMasterySlotEnhanceDataDic;
         }
 
-        private Dictionary<int, int> GetAbyssQuestFilteredDic()
+        private List<AbyssPeriod> GetAbyssPeriods()
         {
-            var abyssQuestDataList = GetOptionalDatas<abyss_quest_data>();
-
-            if (abyssQuestDataList == null || !abyssQuestDataList.Any())
-                return new Dictionary<int, int>();
-
-            return abyssQuestDataList
-                .GroupBy(x => x.abyss_id)
-                .Where(g =>
+            // A later schedule can reuse an earlier quest's wave. Keep the IDs from the stage rows.
+            var quests = GetOptionalDatas<abyss_quest_data>().ToLookup(q => q.abyss_id);
+            var bosses = GetOptionalDatas<abyss_boss_data>().ToLookup(b => b.abyss_id);
+            var display = GetOptionalDatas<abyss_boss_display_data>().ToDictionary(b => b.boss_id);
+            var periods = new List<AbyssPeriod>();
+            foreach (var schedule in GetOptionalDatas<abyss_schedule>().OrderBy(s => s.abyss_id))
+            {
+                int id = schedule.abyss_id;
+                var period = new AbyssPeriod
                 {
-                    var prefixes = g.Select(x => x.wave_group_id / 10000 * 10000) // 筛选wave_group_id前5个数字
-                                   .Distinct()
-                                   .Take(2)
-                                   .ToList();
-                    return prefixes.Count == 1;
-                })
-                .ToDictionary(g => g.Key, g => g.First().wave_group_id / 10000 * 10000);
-        }
-        private Dictionary<int, int> GetAbyssBossFilteredDic()
-        {
-            var abyssBossDataList = GetOptionalDatas<abyss_boss_data>();
-
-            if (abyssBossDataList == null || !abyssBossDataList.Any())
-                return new Dictionary<int, int>();
-
-            return abyssBossDataList
-                .GroupBy(x => x.abyss_id)
-                .Where(g =>
-                {
-                    var prefixes = g.Select(x => x.wave_group_id / 10000 * 10000)
-                                   .Distinct()
-                                   .Take(2)
-                                   .ToList();
-                    return prefixes.Count == 1;
-                })
-                .ToDictionary(g => g.Key, g => g.First().wave_group_id / 10000 * 10000);
+                    AbyssId = id,
+                    Quests = quests[id].OrderBy(q => q.difficulty).ToList(),
+                    Bosses = bosses[id].OrderBy(b => b.difficulty).ToList()
+                };
+                foreach (var boss in period.Bosses)
+                    if (display.TryGetValue(boss.boss_id, out var row))
+                        boss.PositionOnTopView = row.position;
+                periods.Add(period);
+            }
+            return periods;
         }
     }
 }

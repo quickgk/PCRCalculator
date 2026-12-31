@@ -6,6 +6,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using UnityEngine;
 
+#if DONT_USE_EX
+using LimitAmount = System.Int64;
+#else
+using LimitAmount = Elements.LongWithEx;
+#endif
+
 namespace Elements
 {
     public class AttackActionBase : ActionParameter
@@ -45,15 +51,7 @@ namespace Elements
         {
             base.ExecActionOnStart(_skill, _source, _sourceActionController);
             parts = null;
-            if (!_source.IsPartsBoss) return;
-
-            // A zero-level skill can fall back to the unit's normal attack.
-            // That attack has no numbered part and reads the owner's stats.
-            if (_skill.SkillId == 1 && _skill.ParameterTarget == 0)
-            {
-                parts = _source.GetFirstParts(true);
-                return;
-            }
+            if (_source.BossPartsListForBattle == null) return;
 
             foreach (var part in _source.BossPartsListForBattle)
             {
@@ -75,57 +73,54 @@ namespace Elements
         {
         }
 
-        protected bool judgeMiss(
-          BasePartsData _target,
-          UnitCtrl _source,
-          int _num,
-          UnitActionController _sourceActionController,
-          Skill _skill,
-          float _starttime,
-          Dictionary<int, bool> _enabledChildAction,
-          eAttackType _actionDetail1)
-        {
-            //start add
-            if (MyGameCtrl.Instance.tempData.isGuildBattle && (MyGameCtrl.Instance.tempData.randomData.ForceIgnoreDodge_player && !_source.IsOther || MyGameCtrl.Instance.tempData.randomData.ForceIgnoreDodge_enemy && _source.IsOther))
-                return false;
-            //end add
-            var _accuracy = _source.IsPartsBoss ? parts.GetAccuracyZero() : (int)_source.AccuracyZero;
+        private InvalidOperationException MissingPart(UnitCtrl source, Skill skill) =>
+            new InvalidOperationException($"找不到攻击部位，单位 {source.UnitId}，技能 {skill.SkillId}，动作 {ActionId}，部位 {skill.ParameterTarget}");
 
-            var randomData = new RandomData(_source, _target.Owner, ActionId, 2, _target.GetDodgeRate(_accuracy));
-            float num = BattleManager.Random(0.0f, 1f, ref randomData);
-            //start add
-            if(MyGameCtrl.Instance.tempData.isGuildBattle && MyGameCtrl.Instance.tempData.randomData.TryJudgeRandomSpecialSetting(_source,_target.Owner,_skill,ActionType,BattleHeaderController.CurrentFrameCount,out float fix))
+        protected bool judgeMiss(BasePartsData _target, UnitCtrl _source, int _num, Skill _skill, eAttackType _actionDetail1)
+        {
+            var data = new RandomData(_source, _target.Owner, ActionId, 2, 0);
+            float roll = BattleManager.DrawRoll(ref data);
+            long accuracy = _source.IsPartsBoss ? (parts ?? throw MissingPart(_source, _skill)).GetAccuracyZero() : _source.AccuracyZero;
+            var battle = MyGameCtrl.Instance.tempData;
+            var settings = battle.isGuildBattle ? battle.randomData : null;
+            bool forceHit = settings?.IgnoresDodge(_source) == true;
+            bool alreadyBlind = _skill.CountBlind && _skill.CountBlindType == _actionDetail1;
+            bool applyBlind = false;
+            if (!alreadyBlind && _source.IsAbnormalState(UnitCtrl.eAbnormalState.COUNT_BLIND))
             {
-                num = fix;
+                _skill.CountBlindType = (eAttackType)_source.GetAbnormalStateSubValue(UnitCtrl.eAbnormalStateCategory.COUNT_BLIND);
+                applyBlind = _skill.CountBlindType == _actionDetail1;
             }
-            //end add
-            if (_skill.CountBlind && _skill.CountBlindType == _actionDetail1)
+            if (alreadyBlind || applyBlind)
             {
+                BattleManager.RecordHit(data, forceHit, forceHit ? "全局必中" : "次数致盲");
+                if (forceHit) return false;
                 _target.Owner.OnDodge.Call();
+                if (applyBlind)
+                {
+                    _skill.CountBlind = true;
+                    _source.DecreaseCountBlind();
+                }
                 _target.SetMissAtk(_source, eMissLogType.DODGE_ATTACK_DARK, ActionExecTimeList[_num].DamageNumType, ActionExecTimeList[_num].DamageNumScale);
                 return true;
             }
-            if (_source.IsAbnormalState(UnitCtrl.eAbnormalState.COUNT_BLIND))
-            {
-                _skill.CountBlindType = (eAttackType)_source.GetAbnormalStateSubValue(UnitCtrl.eAbnormalStateCategory.COUNT_BLIND);
-                if (_skill.CountBlindType == _actionDetail1)
-                {
-                    _target.Owner.OnDodge.Call();
-                    _skill.CountBlind = true;
-                    _source.DecreaseCountBlind();
-                    _target.SetMissAtk(_source, eMissLogType.DODGE_ATTACK_DARK, ActionExecTimeList[_num].DamageNumType, ActionExecTimeList[_num].DamageNumScale);
-                    return true;
-                }
-            }
-            if (num < (double)_target.GetDodgeRate(_accuracy) && _actionDetail1 == eAttackType.PHYSICAL)
+            float dodgeRate = _target.GetDodgeRate(accuracy);
+            data.targetResult = dodgeRate;
+            bool? forced = forceHit ? true : settings?.ForcedHit(_source, _target.Owner, _skill,
+                ActionType, BattleHeaderController.CurrentFrameCount);
+            bool dodge = forced.HasValue ? !forced.Value :
+                _actionDetail1 == eAttackType.PHYSICAL && roll < dodgeRate;
+            BattleManager.RecordHit(data, !dodge, forceHit ? "全局必中" : forced.HasValue ? "指定判定" : null);
+            if (dodge)
             {
                 _target.SetMissAtk(_source, eMissLogType.DODGE_ATTACK, ActionExecTimeList[_num].DamageNumType, ActionExecTimeList[_num].DamageNumScale);
                 _target.Owner.OnDodge.Call();
                 return true;
             }
-            return judgeDarkMiss(UnitCtrl.eAbnormalState.PHYSICS_DARK, _actionDetail1, _target, _source, _num) || judgeDarkMiss(UnitCtrl.eAbnormalState.MAGIC_DARK, _actionDetail1, _target, _source, _num);
+            return judgeDarkMiss(UnitCtrl.eAbnormalState.PHYSICS_DARK, _actionDetail1, _target, _source, _num)
+                || judgeDarkMiss(UnitCtrl.eAbnormalState.MAGIC_DARK, _actionDetail1, _target, _source, _num);
         }
-        private bool judgeDarkMiss(  UnitCtrl.eAbnormalState _abnormalState,  eAttackType _attackType,  BasePartsData _target,UnitCtrl _source,  int _num)
+        private bool judgeDarkMiss(UnitCtrl.eAbnormalState _abnormalState, eAttackType _attackType, BasePartsData _target, UnitCtrl _source, int _num)
         {
             if (!_source.IsAbnormalState(_abnormalState))
                 return false;
@@ -134,9 +129,15 @@ namespace Elements
             if (_attackType != eAttackType)
                 return false;
             UnitCtrl.eAbnormalStateCategory _abnormalStateCategory = flag ? UnitCtrl.eAbnormalStateCategory.PHYSICAL_DARK : UnitCtrl.eAbnormalStateCategory.MAGIC_DARK;
-            double pp = 1.0 - _source.GetAbnormalStateMainValue(_abnormalStateCategory) / 100.0;
-            var randomData = new RandomData(_source, _target.Owner, ActionId, 3, (float)pp);
-            if (BattleManager.Random(0.0f, 1f, ref randomData) >= 1.0 - _source.GetAbnormalStateMainValue(_abnormalStateCategory) / 100.0)
+            var randomData = new RandomData(_source, _target.Owner, ActionId, 3, 0);
+            float roll = BattleManager.DrawRoll(ref randomData);
+            double probability = 1.0 - _source.GetAbnormalStateMainValue(_abnormalStateCategory) / 100.0;
+            randomData.targetResult = probability;
+            var battle = MyGameCtrl.Instance.tempData;
+            bool forceHit = battle.isGuildBattle && battle.randomData?.IgnoresDodge(_source) == true;
+            bool miss = roll < probability && !forceHit;
+            BattleManager.RecordHit(randomData, !miss, forceHit ? "全局必中" : null);
+            if (!miss)
                 return false;
             ActionExecTime actionExecTime = ActionExecTimeList[_num];
             _target.SetMissAtk(_source, eMissLogType.DODGE_ATTACK_DARK, actionExecTime.DamageNumType, actionExecTime.DamageNumScale);
@@ -220,7 +221,7 @@ namespace Elements
             bool flag = judgeIsPhysical(_actionDetail1);
             bool everyCritical = _source.JudgeEveryAttackCritical(flag, TargetAssignment == eTargetAssignment.OWNER_SITE);
             LongWithEx num = 0;
-            long num2 = AdditionalCritical;
+            long num2;
             int num3 = 0;
             if (!_source.IsPartsBoss)
             {
@@ -235,6 +236,7 @@ namespace Elements
             }
             else
             {
+                if (parts == null) throw MissingPart(_source, _skill);
                 num = (flag ? parts.GetAtkZero() : parts.GetMagicStrZero());
                 num2 = (flag ? parts.GetPhysicalCriticalZero() : parts.GetMagicCriticalZero());
 
@@ -246,11 +248,16 @@ namespace Elements
                 num3 = parts.GetLevel();
             }
 
+            if (CriticalReference == eCriticalReference.MAGIC || CriticalReference == eCriticalReference.PHYSICAL ||
+                CriticalReference == eCriticalReference.SUM)
+                num2 += AdditionalCritical;
+
             if (UseCopyAtkParam)
                 num = CopyAtk;
 
-            LongWithEx num4 = calcTotalDamage(_source, _target, _num, _valueDictionary, num);
-            LongWithEx num5 = calcDamage(_source, _target, _num, _valueDictionary, num);
+            double skillMultiplier = _source.GetSkillDamageRateMultiplier(_skill);
+            LongWithEx num4 = calcTotalDamage(_source, _target, _num, _valueDictionary, num, skillMultiplier);
+            LongWithEx num5 = calcDamage(_source, _target, _num, _valueDictionary, num, skillMultiplier);
             double num6 = 0f;
             double damageUpPrecent = (_isPhysicalForTarget ? _source.PhysicalDamageUpPercentOrMin : _source.MagicDamageUpPercentOrMin) / 100f;
             num6 = (!_isPhysicalForTarget) ? (_target.Owner.MagicReceiveDamagePercentOrMin / 100.0) : (_target.Owner.PhysicalReceiveDamagePercentOrMin / 100.0);
@@ -280,7 +287,6 @@ namespace Elements
             double num8 = _target.Owner.ReceiveCriticalDamageRateOrMin / 100.0;
             criticalDamageRate *= Math.Max(0.5, num7 * num8);
 
-            float criticalRate = everyCritical ? 1f : BattleUtil.GetCriticalRate(num2, num3, _target.GetLevel());
             DamageData damageData = new DamageData
             {
                 TotalDamageForLogBarrier = num4,
@@ -288,62 +294,59 @@ namespace Elements
                 Target = _target,
                 Source = _source,
                 DamageType = (_isPhysicalForTarget ? DamageData.eDamageType.ATK : DamageData.eDamageType.MGC),
-                CriticalRate = _isCritical ? 1f : criticalRate,
-                CriticalRateForLogBarrier = criticalRate,
+                CriticalRate = _isCritical || everyCritical ? 1f : BattleUtil.GetCriticalRate(num2, num3, _target.GetLevel()),
+                CriticalRateForLogBarrier = everyCritical ? 1f : BattleUtil.GetCriticalRate(num2, num3, _target.GetLevel()),
                 DamegeEffectType = base.ActionExecTimeList[_num].DamageNumType,
                 DamegeNumScale = base.ActionExecTimeList[_num].DamageNumScale,
                 DefPenetrate = (_isPhysicalForTarget ? _source.PhysicalPenetrateZero : _source.MagicPenetrateZero),
-                LifeSteal = (_source.IsPartsBoss ? parts.GetLifeStealZero() : ((int)_source.LifeStealZero)),
+                LifeSteal = _source.IsPartsBoss ? parts.GetLifeStealZero() : _source.LifeStealZero,
                 CriticalDamageRate = criticalDamageRate,
                 TargetIncludeMyTeam = TargetAssignment != eTargetAssignment.OTHER_SIDE || IsEnvironmentAbnormalState,
                 ActionType = _actionType,
                 IsAlwaysChargeEnegry = IsAlwaysChargeEnegry
             };
-            if (_isPhysicalForTarget)
-            {
-                if (base.LimitDamageDictionaryAtk.ContainsKey(_target))
-                {
-                    damageData.LimitDamageFunc = delegate (double _damage)
-                    {
-                        long num10 = base.LimitDamageDictionaryAtk[_target];
-                        if (num10 == 0L)
-                        {
-                            return 0f;
-                        }
-                        if (num10 > 0 && (double)num10 < _damage)
-                        {
-                            base.LimitDamageDictionaryAtk[_target] = 0L;
-                            return num10;
-                        }
-                        base.LimitDamageDictionaryAtk[_target] -= (long)_damage;
-                        return _damage;
-                    };
-                }
-            }
-            else if (base.LimitDamageDictionaryMgc.ContainsKey(_target))
-            {
-                damageData.LimitDamageFunc = delegate (double _damage)
-                {
-                    long num9 = base.LimitDamageDictionaryMgc[_target];
-                    if (num9 == 0L)
-                    {
-                        return 0f;
-                    }
-                    if (num9 > 0 && (double)num9 < _damage)
-                    {
-                        base.LimitDamageDictionaryMgc[_target] = 0L;
-                        return num9;
-                    }
-                    base.LimitDamageDictionaryMgc[_target] -= (long)_damage;
-                    return _damage;
-                };
-            }
+            var limits = _isPhysicalForTarget ? LimitDamageDictionaryAtk : LimitDamageDictionaryMgc;
+            if (limits.ContainsKey(_target))
+                setupLimitDamageData(damageData, limits, _target);
             return damageData;
         }
-        private LongWithEx calcTotalDamage(UnitCtrl _source, BasePartsData _target, int _num, ValueDictionary _valueDictionary, LongWithEx _atk)
+
+        private void setupLimitDamageData(DamageData _damageData,
+            Dictionary<BasePartsData, LimitAmount> _limitDamageDictionary, BasePartsData _target)
+        {
+#if DONT_USE_EX
+            _damageData.LimitDamageFunc = delegate (double _damage)
+            {
+                long remaining = _limitDamageDictionary[_target];
+                if (remaining == 0)
+                    return 0d;
+                if (remaining > 0 && remaining < _damage)
+                {
+                    _limitDamageDictionary[_target] = 0;
+                    return remaining;
+                }
+                _limitDamageDictionary[_target] -= BattleUtil.DoubleToLong(_damage);
+                return _damage;
+            };
+#else
+            // 只在实际命中时推进一次余额，回放使用命中前的表达式。
+            DoubleWithEx Limit(DoubleWithEx damage)
+            {
+                var remaining = _limitDamageDictionary[_target];
+                var reached = damage.HitsLimit((DoubleWithEx)remaining);
+                _limitDamageDictionary[_target] = LongWithEx.SelectCritical(reached, 0L,
+                    remaining - BattleUtil.DoubleToLong(damage));
+                return reached.SelectCritical((DoubleWithEx)remaining, damage);
+            }
+            _damageData.LimitDamageWithEx = Limit;
+#endif
+        }
+
+        private LongWithEx calcTotalDamage(UnitCtrl _source, BasePartsData _target, int _num, ValueDictionary _valueDictionary, LongWithEx _atk, double skillMultiplier)
         {
             var num = _valueDictionary[eValueNumber.VALUE_1] + (DoubleWithEx)_atk * _valueDictionary[eValueNumber.VALUE_3];
             num *= _target.Owner.GetDebuffDamageUpValue();
+            num *= skillMultiplier;
             if (!_target.Owner.AccumulativeDamageDataDictionary.TryGetValue(_source, out var value))
             {
                 if (_target.Owner.IsOther == _source.IsOther ||
@@ -353,20 +356,27 @@ namespace Elements
             LongWithEx num3 = 0;
             for (int i = 0; i < base.ActionExecTimeList.Count; i++)
             {
-                LongWithEx num4 = BattleUtil.DoubleToLong(num * base.ActionExecTimeList[i].Weight / base.ActionWeightSum);
+                // 各来源的加成都以未加成的段伤为基数。
+                LongWithEx baseDamage = BattleUtil.DoubleToLong(num * base.ActionExecTimeList[i].Weight / base.ActionWeightSum);
+                LongWithEx num4 = baseDamage;
 
                 if (value != null)
                 {
                     int num2 = value.DamagedCount - _num;
-                    num4 += value.CalcAdditionalDamage(num2 + i, num4);
+                    num4 += value.CalcAdditionalDamage(num2 + i, baseDamage);
                 }
 
                 if (_target.Owner.IsOther != _source.IsOther)
                 {
                     foreach (var val in _source.AccumulativeDamageSourceDataDictionary.Values)
                     {
-                        if (_target.Owner.AccumulativeDamageDataForAllEnemyDictionary.TryGetValue(val, out var val2))
-                            num4 += val2.CalcAdditionalDamage(val2.DamagedCount, num4);
+                        if (!_target.Owner.AccumulativeDamageDataForAllEnemyDictionary.TryGetValue(val, out var val2))
+                        {
+                            val2 = _target.Owner.AccumulativeDamageDataForAllEnemyDictionary[val] =
+                                val.CreateAccumulativeDamageData();
+                        }
+
+                        num4 += val2.CalcAdditionalDamage(val2.DamagedCount - _num + i, baseDamage);
                     }
                 }
                 num3 += num4;
@@ -374,12 +384,13 @@ namespace Elements
             return num3;
         }
 
-        private LongWithEx calcDamage(UnitCtrl _source, BasePartsData _target, int _num, ValueDictionary _valueDictionary, LongWithEx _atk)
+        private LongWithEx calcDamage(UnitCtrl _source, BasePartsData _target, int _num, ValueDictionary _valueDictionary, LongWithEx _atk, double skillMultiplier)
         {
-            LongWithEx num = BattleUtil.DoubleToLong((_valueDictionary[eValueNumber.VALUE_1] + (DoubleWithEx)_atk * _valueDictionary[eValueNumber.VALUE_3]) * base.ActionExecTimeList[_num].Weight / base.ActionWeightSum);
+            LongWithEx baseDamage = BattleUtil.DoubleToLong((_valueDictionary[eValueNumber.VALUE_1] + (DoubleWithEx)_atk * _valueDictionary[eValueNumber.VALUE_3]) * skillMultiplier * base.ActionExecTimeList[_num].Weight / base.ActionWeightSum);
+            LongWithEx num = baseDamage;
             if (_target.Owner.AccumulativeDamageDataDictionary.TryGetValue(_source, out var value))
             {
-                num += value.CalcAdditionalDamage(value.DamagedCount, num);
+                num += value.CalcAdditionalDamage(value.DamagedCount, baseDamage);
             }
 
             if (_target.Owner.IsOther != _source.IsOther)
@@ -387,7 +398,7 @@ namespace Elements
                 foreach (var val in _source.AccumulativeDamageSourceDataDictionary.Values)
                 {
                     if (_target.Owner.AccumulativeDamageDataForAllEnemyDictionary.TryGetValue(val, out var val2))
-                        num += val2.CalcAdditionalDamage(val2.DamagedCount, num);
+                        num += val2.CalcAdditionalDamage(val2.DamagedCount, baseDamage);
                 }
             }
 
@@ -396,7 +407,7 @@ namespace Elements
 
         protected virtual double getCriticalDamageRate(ValueDictionary _valueDictionary) => 1f;
 
-        public override void SetLevel(float _level)
+        public override void SetLevel(int _level)
         {
             base.SetLevel(_level);
             Value[eValueNumber.VALUE_1] = MasterData.action_value_1 + MasterData.action_value_2 * _level;

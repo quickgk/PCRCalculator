@@ -12,6 +12,12 @@ namespace Elements
         private const float NO_DISPLAY = 0.0f;
         private const float NO_VALUE_DISPLAY = -1f;
 
+        public const int LOCKED_SKILL_LV = 0;
+        public const string SKILL_TEXTICON_UNIONBURST = "common_unit_skill_icon_unionburst";
+        public const string SKILL_TEXTICON_SKILL = "common_unit_skill_icon_skill";
+        public const string SKILL_TEXTICON_EXSKILL = "common_unit_skill_icon_exskill";
+        public const string SKILL_TEXTICON_EXEQUIP_SKILL = "common_texticon_skill_yellow";
+
         public enum eSkillEvolutionType
         {
           NORMAL = 0,
@@ -34,7 +40,8 @@ namespace Elements
     {
             eActionType.DESTROY,
             eActionType.FORCE_HP_CHANGE,
-            eActionType.CONVERT_DAMAGE_OVER_TIME
+            eActionType.CONVERT_DAMAGE_OVER_TIME,
+            eActionType.FOLLOW_UP_DAMAGE
     };
 
           public static readonly List<eActionType> CONVERT_DAMAGE_OVER_TIME_TARGET_ACTION = new List<eActionType>
@@ -338,6 +345,10 @@ namespace Elements
       {
         eActionType.PASSIVE,
         calcValueSecondParam
+      },
+      {
+        eActionType.EVERY_ATTACK_CRITICAL,
+        getNoDisplay
       }
     };
         public static readonly Dictionary<eActionType, Type> SkillActionTypeDictionary = new Dictionary<eActionType, Type>
@@ -699,6 +710,10 @@ namespace Elements
                 typeof(UnableStateGuardAction)
             },
             {
+                eActionType.UNABLE_STATE_GUARD_FOR_EXTRA_EFFECT,
+                typeof(UnableStateGuardForExtraEffectAction)
+            },
+            {
                 eActionType.COPY_ATK_PARAM,
                 typeof(CopyAtkParamAction)
             },
@@ -709,6 +724,10 @@ namespace Elements
             {
                 eActionType.ATTACK_SEAL_FOR_ALL_ENEMY,
                 typeof(AttackSealActionForAllEnemy)
+            },
+            {
+                eActionType.EVERY_ATTACK_CRITICAL,
+                typeof(EveryAttackCriticalAction)
             },
             {
                 eActionType.ENVIRONMENT,
@@ -725,6 +744,10 @@ namespace Elements
             {
                 eActionType.IF_CONTAINS_UNIT_GROUP,
                 typeof(IfContainsUnitGroupAction)
+            },
+            {
+                eActionType.IF_CONTAINS_CHARA_TYPE_GROUP,
+                typeof(IfContainsCharaTypeGroupAction)
             },
             {
                 eActionType.LIMIT_ENERGY_RECOVER_RATE,
@@ -788,7 +811,7 @@ namespace Elements
             },
             {
                 eActionType.GIVE_VALUE_AS_LABYRINTH_ADDITIVE,
-                typeof(GiveValueAsLabyrinthAdditiveAction)
+                typeof(GiveValueAdditiveForLabyrinthAction)
             },
             {
                 eActionType.REDUCE_DAMAGE_BY_HIGHER_DEF,
@@ -809,6 +832,14 @@ namespace Elements
             {
                 eActionType.TRANSCEND_DAMAGE,
                 typeof(TranscendDamageAction)
+            },
+            {
+                eActionType.FOLLOW_UP_DAMAGE,
+                typeof(FollowUpDamageAction)
+            },
+            {
+                eActionType.CHANGE_SKILL_DAMAGE_RATE,
+                typeof(ChangeSkillDamageRateAction)
             },
             {
                 eActionType.ENCHANT_UB_TRIGGER_SEAL,
@@ -922,7 +953,7 @@ namespace Elements
           { (eActionType)114, false },
           { (eActionType)115, true },
           { (eActionType)116, false },
-          { (eActionType)117, true },
+          { (eActionType)117, false },
           { (eActionType)118, false },
           { (eActionType)119, false },
           { (eActionType)121, false },
@@ -939,6 +970,7 @@ namespace Elements
           { (eActionType)132, false },
           { (eActionType)133, false },
           { (eActionType)134, false },
+          { eActionType.CHANGE_SKILL_DAMAGE_RATE, false },
         };
 
         /*public static readonly Dictionary<int, eUbResponceVoiceType> UbResponceVoiceDictionary = new Dictionary<int, eUbResponceVoiceType>()
@@ -1240,6 +1272,13 @@ namespace Elements
             float subParameter2 = _subParameters[1];
             float subParameter3 = _subParameters[2];
             return _subParameters[3] != 1.0 ? 0.0f : Mathf.Floor((float)(parameter2 + parameter3 * (double)parameter1 + (parameter4 + parameter5 * (double)parameter1) * (subParameter1 == 1.0 ? subParameter2 : (double)subParameter3)));
+        }
+
+        public static eSkillEvolutionType CalcEvolutionSkillType(int _skillId)
+        {
+            var type = (eSkillEvolutionType)(_skillId / 10 % 10);
+            return type == eSkillEvolutionType.EVOLUTION || type == eSkillEvolutionType.REVOLUTION
+                ? type : eSkillEvolutionType.NORMAL;
         }
 
         public static bool IsEvolutionSkill(int _skillId) => _skillId / 10 % 10 == 1;

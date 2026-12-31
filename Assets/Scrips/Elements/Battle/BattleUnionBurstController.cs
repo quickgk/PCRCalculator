@@ -96,7 +96,7 @@ namespace Elements.Battle
                 }
             }
 
-            // The deciding sample belongs to the preceding interval, even if StartCutIn enters SKILL_1 synchronously.
+            // The deciding sample belongs to the preceding interval, even if StartCutIn enters UNION_BURST synchronously.
             if (strict && choices != ulong.MaxValue) battleManager.ConstrainStrictSwitches(choices);
             winner?.StartCutIn();
 #if !NO_CRIT_EVENT

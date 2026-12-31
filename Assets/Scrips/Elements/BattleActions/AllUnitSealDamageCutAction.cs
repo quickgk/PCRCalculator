@@ -74,7 +74,7 @@ namespace Elements
                     // }
                 }
             };
-            if (_target.CurrentState == UnitCtrl.ActionState.SKILL_1)
+            if (_target.CurrentState == UnitCtrl.ActionState.UNION_BURST)
             {
                 routine = waitUnionBurstEnd(_target, callback);
             }
@@ -95,7 +95,7 @@ namespace Elements
         // RVA: 0x30BB204 Offset: 0x30BB204 VA: 0x30BB204
         private IEnumerator waitUnionBurstEnd(UnitCtrl _target, Action _callback)
         {
-            while (_target.CurrentState == UnitCtrl.ActionState.SKILL_1)
+            while (_target.CurrentState == UnitCtrl.ActionState.UNION_BURST)
             {
                 yield return null;
             }
@@ -139,10 +139,12 @@ namespace Elements
         public override void ReadyAction(UnitCtrl _source, UnitActionController _sourceActionController, Skill _skill)
         {
             base.ReadyAction(_source, _sourceActionController, _skill);
-            // foreach(var action in targetActions)
-            // {
-            //     battleEffectPool set flag
-            // }
+            foreach (var action in targetActions)
+            {
+                action.NoDelayExecByTriggerOnly = true;
+                foreach (int index in action.ActionChildrenIndexes)
+                    _skill.ActionParameters[index].NoDelayExecByTriggerOnly = true;
+            }
         }
 
         // RVA: 0x30BBCEC Offset: 0x30BBCEC VA: 0x30BBCEC Slot: 8
@@ -176,7 +178,7 @@ namespace Elements
         }
 
         // RVA: 0x30BC068 Offset: 0x30BC068 VA: 0x30BC068 Slot: 9
-        public override void SetLevel(float _level)
+        public override void SetLevel(int _level)
         {
             base.SetLevel(_level);
         }

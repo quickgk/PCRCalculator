@@ -103,7 +103,7 @@ namespace Elements
             {
                 case eModeChangeType.TIME:
                 case eModeChangeType.ENERGY:
-                    if (_valueDictionary[eValueNumber.VALUE_4] == 1f)
+                    if (BattleUtil.Approximately((double)_valueDictionary[eValueNumber.VALUE_4], 1.0))
                     {
                         _source.ModeChangeUnableStateBarrier = true;
                     }
@@ -121,40 +121,34 @@ namespace Elements
                             _action.TargetList = new List<BasePartsData>(TargetList);
                         }
                     }
-                    if (_valueDictionary[eValueNumber.VALUE_5] != 0f)
+                    var abnormalType = (eAdditionalAbnormalType)BattleUtil.DoubleToInt((double)_valueDictionary[eValueNumber.VALUE_5]);
+                    if (abnormalType != eAdditionalAbnormalType.NONE)
                     {
-                        eAdditionalAbnormalType abnormalType = (eAdditionalAbnormalType)base.MasterData.action_value_5;
-                        if (abnormalType != eAdditionalAbnormalType.NONE)
-                        {
-                            var state = ABNORMAL_STATE_DIC[abnormalType];
-                            _source.SetAbnormalState(
-                                _source: _source,
-                                _abnormalState: state,
-                                _effectTime: 90f,
-                                _action: this,
-                                _skill: _skill,
-                                _value: 0f,
-                                _value2: 0f,
-                                _reduceEnergy: false,
-                                _isDamageRelease: false,
-                                _reduceEnergyRate: 1.0f,
-                                _showsIcon: true
-                            );
-                        }
+                        var state = ABNORMAL_STATE_DIC[abnormalType];
+                        _source.SetAbnormalState(
+                            _source: _source,
+                            _abnormalState: state,
+                            _effectTime: 90f,
+                            _action: this,
+                            _skill: _skill,
+                            _value: 0f,
+                            _value2: 0f,
+                            _reduceEnergy: false,
+                            _isDamageRelease: false,
+                            _reduceEnergyRate: 1.0f,
+                            _showsIcon: true
+                        );
                     }
                     _sourceActionController.IsCancelModeChangeByTrigger = false;
                     _source.OnMotionPrefixChanged = () =>
                     {
-                        if (_valueDictionary[eValueNumber.VALUE_3] != 0f)
+                        if (!BattleUtil.Approximately((double)_valueDictionary[eValueNumber.VALUE_3], 0.0))
                         {
                             oldUnionBurstId = _source.UnionBurstSkillId;
-                            _source.ChangeChargeSkill((int)_valueDictionary[eValueNumber.VALUE_3], 0f);
+                            _source.ChangeChargeSkill(BattleUtil.DoubleToInt((double)_valueDictionary[eValueNumber.VALUE_3]), 0f);
                             _source.IsSubUnionBurstMode = true;
                         }
-                        _source.ChangeAttackPattern(ActionDetail2, _skill.Level);
-                        _source.OnMotionPrefixChanged = null;
-
-                        if ((int)_valueDictionary[eValueNumber.VALUE_6] == 1)
+                        if (BattleUtil.DoubleToInt((double)_valueDictionary[eValueNumber.VALUE_6]) == 1)
                         {
                             _source.OnActiveUnableStateForModeChange = () =>
                             {
@@ -163,7 +157,7 @@ namespace Elements
                                     _action,
                                     _source,
                                     _sourceActionController,
-                                    (eAdditionalAbnormalType)base.MasterData.action_value_5
+                                    abnormalType
                                 );
                             };
                             _source.OnActiveCharmForModeChange = () =>
@@ -173,15 +167,16 @@ namespace Elements
                                     _action,
                                     _source,
                                     _sourceActionController,
-                                    (eAdditionalAbnormalType)base.MasterData.action_value_5
+                                    abnormalType
                                 );
                             };
                         }
-
+                        _source.ChangeAttackPattern(ActionDetail2, _skill.Level);
+                        _source.OnMotionPrefixChanged = null;
                     };
                     if (_action == null)
                         break;
-                    _sourceActionController.AppendCoroutine(updateModeChange(_valueDictionary[eValueNumber.VALUE_1], (eModeChangeType)ActionDetail1, _action, _skill, _source, _sourceActionController, (eAdditionalAbnormalType)base.MasterData.action_value_5), ePauseType.SYSTEM, _skill.BlackOutTime > 0.0 ? _source : null);
+                    _sourceActionController.AppendCoroutine(updateModeChange(_valueDictionary[eValueNumber.VALUE_1], (eModeChangeType)ActionDetail1, _action, _skill, _source, _sourceActionController, abnormalType), ePauseType.SYSTEM, _skill.BlackOutTime > 0.0 ? _source : null);
                     break;
                 case eModeChangeType.RELEASE:
                     if (ReleaseReady)
@@ -197,7 +192,7 @@ namespace Elements
             action("改变攻击模式");
         }
 
-        public void modeChangeEndByCancelTrigger(
+        private void modeChangeEndByCancelTrigger(
             Skill _skill,
             ActionParameter _action,
             UnitCtrl _source,
@@ -749,7 +744,7 @@ namespace Elements
             _source.SetState(UnitCtrl.ActionState.DIE);
         }*/
 
-        public override void SetLevel(float _level)
+        public override void SetLevel(int _level)
         {
             base.SetLevel(_level);
             Value[eValueNumber.VALUE_1] = MasterData.action_value_1 + MasterData.action_value_2 * _level;

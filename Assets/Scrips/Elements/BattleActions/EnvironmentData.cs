@@ -57,7 +57,7 @@ namespace Elements
                 dict[envType] = 0;
             }
 
-            if (dict.TryGetValue(envType, out int count) && count > 0)
+            if (dict[envType] != 0)
             {
                 this.WaitingAnotherEnvironmentEnd = true;
             }
@@ -69,15 +69,14 @@ namespace Elements
                 InitializeSkillEffect();
             }
 
+            manager.AppendCoroutine(updateEnvironment(), ePauseType.SYSTEM, null);
             Enable = true;
-
-            environmentId = manager.CurrentEnvironmentId;
-            manager.CurrentEnvironmentId++;
-
-            manager.AppendCoroutine(this.UpdateEnvironment(), ePauseType.SYSTEM, SourceUnit);
+            int id = manager.CurrentEnvironmentId;
+            manager.CurrentEnvironmentId = id + 1;
+            environmentId = id;
         }
 
-        public IEnumerator UpdateEnvironment()
+        private IEnumerator updateEnvironment()
         {
             while (true)
             {
@@ -90,9 +89,12 @@ namespace Elements
                     UpdateEnvironmentUnits(UnitList);
                 }
 
-                if (SourceUnit == null
-                    || SourceUnit.IsDead
-                    || SourceUnit.Hp < 1
+                if (battleManager.GetBlackOutUnitLength() == 0)
+                    timer += battleManager.DeltaTime;
+
+                var state = battleManager.GameState;
+                if (SourceUnit == null || SourceUnit.IsDead || SourceUnit.Hp < 1
+                    || state == eBattleGameState.WAIT_WAVE_END || state == eBattleGameState.NEXT_WAVE_PROCESS
                     || timer > LimitTime)
                 {
                     stop();
@@ -102,8 +104,6 @@ namespace Elements
                 }
 
                 yield return null;
-
-                timer += BattleManager.DeltaTime_60fps;
             }
         }
 
@@ -140,17 +140,9 @@ namespace Elements
             if (battleManager != null)
             {
                 var dict = battleManager.EnvironmentCounterDic;
-                var environmentCount = dict[EnvironmentType];
-                dict[EnvironmentType] = environmentCount - 1;
-
-                if (environmentCount == 1)
-                {
-                    if (SourceUnit != null)
-                    {
-                        bool isPlayerUnit = SourceUnit.IsPlayerUnit;
-                        battleManager.SetEnvironmentResume(!isPlayerUnit);
-                    }
-                }
+                dict[EnvironmentType]--;
+                if (dict[EnvironmentType] == 1 && SourceUnit != null)
+                    battleManager.SetEnvironmentResume(SourceUnit.IsPlayerUnit);
             }
 
             // if (Skill != null && Skill.BonusId != 0)

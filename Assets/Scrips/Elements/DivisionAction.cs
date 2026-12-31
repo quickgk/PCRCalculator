@@ -17,22 +17,22 @@ namespace Elements
     public override void Initialize(UnitCtrl _ownerUnitCtrl)
     {
       Initialize();
-      Action<int, double, eUnitRespawnPos> action = (_id, _position, _respawnPos) =>
+      void AddDivision(int id, float position, eUnitRespawnPos respawnPos)
       {
-          if (_id == 0)
+          if (id == 0)
               return;
-          //Singleton<BattleUnitLoader>.Instance.AddLoadResource(UnitUtility.GetSummonResourceId(UnitUtility.GetUnitResourceId(_id)), (Action<GameObject>) (_loadedObject => this.divisionDataList.Add(new DivisionAction.DivisionData()
-          //{
-          //  Prefab = _loadedObject,
-          //  DivisionId = _id,
-          //  PositionX = _position,
-          //  RespawnPos = _respawnPos
-          //})));
-      };
-      action(ActionDetail1, Value[eValueNumber.VALUE_3] / 10f, (eUnitRespawnPos) (Math.Abs(Value[eValueNumber.VALUE_3]) % 10.0));
-      action(ActionDetail1, Value[eValueNumber.VALUE_4] / 10f, (eUnitRespawnPos) (Math.Abs(Value[eValueNumber.VALUE_4]) % 10.0));
-      action(ActionDetail1, Value[eValueNumber.VALUE_5] / 10f, (eUnitRespawnPos) (Math.Abs(Value[eValueNumber.VALUE_5]) % 10.0));
-     // ManagerSingleton<ResourceManager>.Instance.StartLoad();
+          int prefabId = UnitUtility.GetSummonResourceId(UnitUtility.GetUnitResourceId(id));
+          divisionDataList.Add(new DivisionData
+          {
+              DivisionId = id,
+              Prefab = PCRCaculator.ABExTool.LoadUnitPrefab(prefabId),
+              PositionX = position,
+              RespawnPos = respawnPos
+          });
+      }
+      AddDivision(ActionDetail1, (float)Value[eValueNumber.VALUE_3] / 10f, (eUnitRespawnPos)BattleUtil.DoubleToInt(Math.Abs((double)Value[eValueNumber.VALUE_3]) % 10d));
+      AddDivision(ActionDetail1, (float)Value[eValueNumber.VALUE_4] / 10f, (eUnitRespawnPos)BattleUtil.DoubleToInt(Math.Abs((double)Value[eValueNumber.VALUE_4]) % 10d));
+      AddDivision(ActionDetail1, (float)Value[eValueNumber.VALUE_5] / 10f, (eUnitRespawnPos)BattleUtil.DoubleToInt(Math.Abs((double)Value[eValueNumber.VALUE_5]) % 10d));
     }
 
     public override void ExecAction(
@@ -77,7 +77,7 @@ namespace Elements
           RespawnPos = BattleUtil.SearchRespawnPos(divisionData.RespawnPos, _source.IsOther ? battleManager.EnemyList : battleManager.UnitList)
         });
         unit.SummonSource = _source;
-        unit.MaxHp = Mathf.CeilToInt((long) _source.Hp / (float) divisionDataList.Count);
+        unit.MaxHp = BattleUtil.DoubleToLong(Math.Ceiling((long)_source.Hp / (double)divisionDataList.Count));
         unit.SetCurrentHp(unit.MaxHp);
         bool defeat = false;
         unit.OnDamageForDivision = (_byAttack, _damage, _critical) =>
@@ -100,7 +100,7 @@ namespace Elements
       }
       _source.DisappearForDivision(false, false);
       _source.AppendCoroutine(waitMotionEnd(_source, _sourceActionController, _skill), ePauseType.SYSTEM);
-      eReleaseType eReleaseType = (eReleaseType)(float)_valueDictionary[eValueNumber.VALUE_1];
+      eReleaseType eReleaseType = (eReleaseType)(int)_valueDictionary[eValueNumber.VALUE_1];
       if (eReleaseType != eReleaseType.TIME)
       {
         int num = (int) (eReleaseType - 2);

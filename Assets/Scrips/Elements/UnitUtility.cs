@@ -1,11 +1,43 @@
 ﻿//using Cute.Cri;
 //using Elements.Data;
 
+using System.Collections.Generic;
+
 namespace Elements
 {
   public static class UnitUtility
   {
     private const int DEFAULT_RARITY_MAX = 5;
+
+    internal static void SetConversionSkill(ref UnitData unitData, PCRCaculator.UnitSkillData conversion,
+        PCRCaculator.UnitData source)
+    {
+        var burst = unitData.UnionBurst[0];
+        burst.SetSkillId(conversion.UB_ev);
+        burst.SetSkillLevel(burst.SkillLevel);
+        burst.SetSlotNumber(burst.SlotNumber);
+        unitData.MainSkill[0].SetSkillId(source.uniqueEqPlus ? conversion.skill_1_rev : conversion.skill_1_ev);
+        unitData.MainSkill[0].SetSlotNumber(0);
+        unitData.MainSkill[1].SetSkillId(source.uniqueEq2Lv >= 0 ? conversion.skill_2_ev : conversion.skill_2);
+        unitData.MainSkill[1].SetSlotNumber(1);
+        unitData.ExSkill[0].SetSkillId(conversion.EXskill_ev);
+        unitData.ExSkill[0].SetSlotNumber(0);
+    }
+
+    internal static int round(double value)
+    {
+        int whole = BattleUtil.TruncateToInt32(value);
+        if (value - whole >= 0.5d || isDoubleApproximately(whole + 0.5d, value))
+            return unchecked(whole + 1);
+        return whole;
+    }
+
+    private static bool isDoubleApproximately(double a, double b)
+    {
+        double max = System.Math.Max(System.Math.Abs(a), System.Math.Abs(b));
+        return System.Math.Max(max * 1e-14d, 2.220446049250313e-16d) > System.Math.Abs(b - a);
+    }
+
         /*private static MasterEquipmentData.EquipmentData unknownEquipmentData = (MasterEquipmentData.EquipmentData) null;
         private static readonly SoundManager.eVoiceType[] charaDetailVoiceTypes = new SoundManager.eVoiceType[3]
         {
@@ -99,14 +131,13 @@ namespace Elements
     */
     public static int GetUnitResourceId(int _unitId)
     {
-      /*if (_unitId >= 1000000)
-      {
-        MasterEnemyParameter.EnemyParameter fromAllKind = ManagerSingleton<MasterDataManager>.Instance.masterEnemyParameter.GetFromAllKind(_unitId);
-        if (fromAllKind != null)
-          return (int) fromAllKind.unit_id;
-      }*/
+      if (_unitId >= 1000000 && PCRCaculator.MainManager.Instance.TryGetEnemyParameter(_unitId, out var enemy))
+        return enemy.unit_id;
       return _unitId;
     }
+
+    public static int GetSummonResourceId(int _unitId) =>
+        PCRCaculator.ABExTool.GetPrefabId(GetUnitResourceId(_unitId));
 /*
     public static int GetShadowUnitId(int _unitId)
     {
@@ -134,11 +165,12 @@ namespace Elements
             {
                 return _unitId;
             }
-            throw new System.Exception("咕咕咕！");
+            return PCRCaculator.MainManager.Instance.databaseCache.originalUnitIds.TryGetValue(_unitId, out var original)
+                ? original : _unitId;
         }
         public static bool IsConversionUnit(int _unitId)
         {
-            return _unitId / 10000 == 17;
+            return unchecked((uint)(_unitId - 170300)) < 9700u;
         }
         /**
             public static UnitDefine.eUnitClassId GetMaxClassId(int _unitId) => UnitUtility.GetMaxClassIdFromCharaId(UnitUtility.GetCharaId(_unitId));
@@ -3198,123 +3230,100 @@ namespace Elements
               return _target;
             }
 
-            public static void calcurateSkillLevelInfo(
-              UnitParameter _target,
-              int _promotionLevel,
-              int _level,
-              bool _considerExSkill,
-              bool _mainSkill1Evolved,
-              bool _exSkillEvolved)
-            {
-              List<SkillLevelInfo> skillLevel1 = UnitUtility.createSkillLevel(_target.SkillData.MainSkillIds, _promotionLevel, _level, true, _mainSkill1Evolved, _target.SkillData.MainSkillEvolutionIds);
-              _target.UniqueData.SetMainSkill(skillLevel1);
-              List<SkillLevelInfo> skillLevel2 = UnitUtility.createSkillLevel(_target.SkillData.UnionBurstIds, _promotionLevel, _level);
-              _target.UniqueData.SetUnionBurst(skillLevel2);
-              if (!_considerExSkill)
-                return;
-              int key = 301;
-              MasterUnlockSkillData.UnlockSkillData unlockSkillData = (MasterUnlockSkillData.UnlockSkillData) null;
-              if (!ManagerSingleton<MasterDataManager>.Instance.masterUnlockSkillData.dictionary.TryGetValue(key, out unlockSkillData) || (int) unlockSkillData.promotion_level > _promotionLevel)
-                return;
-              List<int> _mainSkills;
-              if (!_exSkillEvolved)
-              {
-                _mainSkills = _target.SkillData.ExSkillIds;
-              }
-              else
-              {
-                _mainSkills = new List<int>();
-                _mainSkills.Add((int) _target.SkillData.ex_skill_evolution_1);
-              }
-              List<SkillLevelInfo> skillLevel3 = UnitUtility.createSkillLevel(_mainSkills, _promotionLevel, _level);
-              _target.UniqueData.SetExSkill(skillLevel3);
-            }
+        */
 
-            private static List<SkillLevelInfo> createSkillLevel(
-              List<int> _mainSkills,
-              int _promotionLevel,
-              int _level,
-              bool _isMainSkill = false,
-              bool _mainSkill1Evolved = false,
-              List<int> _mainSkillEvolvedIds = null)
-            {
-              List<SkillLevelInfo> skillLevelInfoList = new List<SkillLevelInfo>();
-              int index = 0;
-              for (int count = _mainSkills.Count; index < count; ++index)
-              {
-                int _skillId = _mainSkills[index];
-                if (_isMainSkill & _mainSkill1Evolved && index == 0)
-                  _skillId = _mainSkillEvolvedIds[index] == 0 ? _skillId : _mainSkillEvolvedIds[0];
-                if (_skillId != 0)
-                {
-                  SkillLevelInfo skillLevelInfo = new SkillLevelInfo();
-                  skillLevelInfo.SetSkillId(_skillId);
-                  if (_isMainSkill)
-                  {
-                    int key = 201 + index;
-                    MasterUnlockSkillData.UnlockSkillData unlockSkillData = (MasterUnlockSkillData.UnlockSkillData) null;
-                    if (ManagerSingleton<MasterDataManager>.Instance.masterUnlockSkillData.dictionary.TryGetValue(key, out unlockSkillData))
-                    {
-                      int promotionLevel = (int) unlockSkillData.promotion_level;
-                      skillLevelInfo.SetSkillLevel(_promotionLevel >= promotionLevel ? _level : 0);
-                    }
-                  }
-                  else
-                    skillLevelInfo.SetSkillLevel(_level);
-                  skillLevelInfoList.Add(skillLevelInfo);
-                }
-              }
-              return skillLevelInfoList;
-            }
+    public static void calcurateSkillLevelInfo(
+      UnitParameter _target,
+      int _promotionLevel,
+      int _level,
+      bool _considerExSkill,
+      SkillDefine.eSkillEvolutionType _mainSkill1EvolutionType,
+      SkillDefine.eSkillEvolutionType _mainSkill2EvolutionType,
+      bool _exSkillEvolved)
+    {
+      var skills = _target.SkillData;
+      _target.UniqueData.SetMainSkill(createSkillLevel(skills.MainSkillIds, _promotionLevel, _level,
+        true, _mainSkill1EvolutionType, _mainSkill2EvolutionType,
+        skills.MainSkillEvolutionIds, skills.MainSkillRevolutionIdList));
+      _target.UniqueData.SetUnionBurst(createSkillLevel(skills.UnionBurstIds, _promotionLevel, _level));
+      if (!_considerExSkill || !PCRCaculator.MainManager.Instance.databaseCache.unlockSkillRanks.TryGetValue(301, out int rank)
+          || rank > _promotionLevel)
+        return;
+      var exSkills = _exSkillEvolved ? new List<int> { skills.ex_skill_evolution_1 } : skills.ExSkillIds;
+      _target.UniqueData.SetExSkill(createSkillLevel(exSkills, _promotionLevel, _level));
+    }
 
-            private static List<UnitUtility.SummonSkillData> searchSummonSkill(
-              UnitParameter _unitParameter)
-            {
-              UnitData unitData = _unitParameter.UniqueData;
-              MasterDataManager masterDatamanager = ManagerSingleton<MasterDataManager>.Instance;
-              List<UnitUtility.SummonSkillData> summonSkillList = new List<UnitUtility.SummonSkillData>();
-              System.Action<List<SkillLevelInfo>> action = (System.Action<List<SkillLevelInfo>>) (_skillLevelList =>
-              {
-                for (int index1 = 0; index1 < _skillLevelList.Count; ++index1)
-                {
-                  SkillLevelInfo skillLevel = _skillLevelList[index1];
-                  if ((int) skillLevel.SkillId != 0)
-                  {
-                    SkillData skillData = SkillUtility.GetSkillData((int) skillLevel.SkillId, (int) skillLevel.SkillLevel);
-                    for (int index2 = 0; index2 < skillData.ActionInfoList.Count; ++index2)
-                    {
-                      ActionData actionInfo = skillData.ActionInfoList[index2];
-                      MasterSkillAction.SkillAction skillAction = masterDatamanager.masterSkillAction.Get(actionInfo.ActionId);
-                      if ((byte) skillAction.action_type == (byte) 15)
-                      {
-                        int _rarity = (int) actionInfo.ActionValue.Value4 / 100;
-                        if (_rarity == 0)
-                          _rarity = unitData.GetCurrentRarity();
-                        int _promotionLevel = (int) actionInfo.ActionValue.Value4 % 100;
-                        if (_promotionLevel == 0)
-                          _promotionLevel = (int) unitData.PromotionLevel;
-                        int actionDetail2 = skillAction.action_detail_2;
-                        summonSkillList.Add(new UnitUtility.SummonSkillData((int) skillLevel.SkillId, (int) skillLevel.SkillLevel, _rarity, _promotionLevel, (int) actionDetail2));
-                      }
-                    }
-                  }
-                }
-              });
-              action(unitData.UnionBurst);
-              action(unitData.MainSkill);
-              action(unitData.ExSkill);
-              List<SkillLevelInfo> skillLevelInfoList = new List<SkillLevelInfo>();
-              for (int index = 0; index < _unitParameter.SkillData.SpSkillIds.Count; ++index)
-              {
-                SkillLevelInfo skillLevelInfo = new SkillLevelInfo();
-                skillLevelInfo.SetSkillId(_unitParameter.SkillData.SpSkillIds[index]);
-                skillLevelInfoList.Add(skillLevelInfo);
-              }
-              action(skillLevelInfoList);
-              action(unitData.FreeSkill);
-              return summonSkillList;
-            }
+    private static List<SkillLevelInfo> createSkillLevel(
+      List<int> _mainSkills,
+      int _promotionLevel,
+      int _level,
+      bool _isMainSkill = false,
+      SkillDefine.eSkillEvolutionType _mainSkill1EvolutionType = SkillDefine.eSkillEvolutionType.NORMAL,
+      SkillDefine.eSkillEvolutionType _mainSkill2EvolutionType = SkillDefine.eSkillEvolutionType.NORMAL,
+      List<int> _mainSkillEvolvedIds = null,
+      List<int> _mainSkillRevolvedIds = null)
+    {
+      var result = new List<SkillLevelInfo>();
+      for (int index = 0; index < _mainSkills.Count; ++index)
+      {
+        int skillId = _mainSkills[index];
+        if (_isMainSkill && index < 2)
+        {
+          var evolutionType = index == 0 ? _mainSkill1EvolutionType : _mainSkill2EvolutionType;
+          if (evolutionType == SkillDefine.eSkillEvolutionType.REVOLUTION)
+            skillId = _mainSkillRevolvedIds[index] != 0 ? _mainSkillRevolvedIds[index] : _mainSkills[index];
+          else if (evolutionType == SkillDefine.eSkillEvolutionType.EVOLUTION)
+            skillId = _mainSkillEvolvedIds[index] != 0 ? _mainSkillEvolvedIds[index] : _mainSkills[index];
+        }
+        if (skillId == 0)
+          continue;
+        var skill = new SkillLevelInfo();
+        skill.SetSkillId(skillId);
+        if (!_isMainSkill)
+          skill.SetSkillLevel(_level);
+        else if (PCRCaculator.MainManager.Instance.databaseCache.unlockSkillRanks.TryGetValue(201 + index, out int rank))
+          skill.SetSkillLevel(_promotionLevel >= rank ? _level : 0);
+        result.Add(skill);
+      }
+      return result;
+    }
 
+    internal static List<SummonSkillData> searchSummonSkill(UnitParameter _unitParameter, PCRCaculator.UnitData owner)
+    {
+      var unitData = _unitParameter.UniqueData;
+      var manager = PCRCaculator.MainManager.Instance;
+      var result = new List<SummonSkillData>();
+      void Append(List<SkillLevelInfo> skills)
+      {
+        foreach (var skill in skills)
+        {
+          if (skill.SkillId == 0 || !manager.SkillDataDic.TryGetValue(skill.SkillId, out var data))
+            continue;
+          foreach (int id in data.skillactions)
+          {
+            if (id == 0 || !manager.SkillActionDic.TryGetValue(id, out var action) || action.type != (int)eActionType.SUMMON)
+              continue;
+            int value = BattleUtil.TruncateToInt32((float)action.values[3]);
+            int rarity = value / SkillDefine.ACTION_VALUE4_RARITY_ID;
+            int rank = value % SkillDefine.ACTION_VALUE4_RARITY_ID;
+            result.Add(new SummonSkillData(skill.SkillId, skill.SkillLevel,
+              rarity == 0 ? owner.rarity : rarity, rank == 0 ? owner.rank : rank, action.details[1]));
+          }
+        }
+      }
+
+      Append(unitData.UnionBurst);
+      Append(unitData.MainSkill);
+      Append(unitData.ExSkill);
+      var special = new List<SkillLevelInfo>();
+      foreach (int id in _unitParameter.SkillData.SpSkillIds)
+        special.Add(new SkillLevelInfo(id, 0, 0));
+      Append(special);
+      Append(unitData.FreeSkill);
+      return result;
+    }
+
+        /*
             public static void SortPartyByPosition(List<UnitDataForView> _partyList)
             {
               if (_partyList == null)
@@ -4416,7 +4425,7 @@ namespace Elements
 
     public static int GetUniqueEquipSlotNum(int _unitId)
     {
-      if (!Singleton<UserData>.Instance.IsMyUnit(_unitId) || Singleton<UserData>.Instance.UnitParameterDictionary[_unitId].UniqueData.PromotionLevel < ePromotionLevel.Gold1)
+      if (!Singleton<UserData>.Instance.IsMyUnit(_unitId) || Singleton<UserData>.Instance.UnitParameterDictionary[_unitId].UniqueData.PromotionLevel < ePromotionLevel.LEVEL_7)
         return 0;
       MasterUnitUniqueEquip.UnitUniqueEquip unitUniqueEquip = ManagerSingleton<MasterDataManager>.Instance.masterUnitUniqueEquip.Get(_unitId);
       return unitUniqueEquip == null ? 0 : (int) unitUniqueEquip.equip_slot;
@@ -4780,6 +4789,7 @@ namespace Elements
         _noWaitAction.Call();
     }
 
+    */
     public class SummonSkillData
     {
       public int SkillId { get; private set; }
@@ -4807,6 +4817,7 @@ namespace Elements
       }
     }
 
+    /*
     public class MaterialsRequiredForRankUp
     {
       public Dictionary<int, InventoryData> Materials = new Dictionary<int, InventoryData>();

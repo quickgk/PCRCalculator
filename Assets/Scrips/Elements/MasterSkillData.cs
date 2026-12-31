@@ -8,7 +8,7 @@ namespace Elements
 {
     public class MasterSkillData : AbstractMasterData
     {
-        public const string TABLE_NAME = "skill_data";
+        public const string TABLE_NAME = "v1_34f8b61469da2780301bcc1107f3f2f1ea341b55e898cc5b195e75e2c104d37f";
         //private MasterSkillDatabase _db;
         private Dictionary<int, SkillData> _lazyPrimaryKeyDictionary = new Dictionary<int, SkillData>();
 
@@ -290,6 +290,7 @@ namespace Elements
               int skill_type = 0,
               int skill_area_width = 0,
               double skill_cast_time = 0.0,
+              double boss_ub_cool_time = 0.0,
               int action_1 = 0,
               int action_2 = 0,
               int action_3 = 0,
@@ -339,6 +340,7 @@ namespace Elements
                 _skill_type = skill_type;
                 _skill_area_width = skill_area_width;
                 _skill_cast_time = skill_cast_time;
+                _boss_ub_cool_time = boss_ub_cool_time;
                 _action_1 = action_1;
                 _action_2 = action_2;
                 _action_3 = action_3;
@@ -391,6 +393,7 @@ namespace Elements
                 _skill_type = data.type;
                 _skill_area_width = data.areawidth;
                 _skill_cast_time = data.casttime;
+                _boss_ub_cool_time = data.boss_ub_cool_time;
                 int SafeGet(int[] values, int index) => values != null && index < values.Length ? values[index] : 0;
                 _action_1 = SafeGet(data.skillactions, 0);
                 _action_2 = SafeGet(data.skillactions, 1);

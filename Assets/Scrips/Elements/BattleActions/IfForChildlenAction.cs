@@ -72,10 +72,10 @@ namespace Elements
                     flag = _target.Owner.IsAbnormalState(UnitCtrl.eAbnormalState.BURN);
                     break;
                 case eIfType.CURSE:
-                    flag = _target.Owner.IsAbnormalState(UnitCtrl.eAbnormalState.CURSE);
+                    flag = _target.Owner.IsCurseState();
                     break;
                 case eIfType.POISON:
-                    flag = _target.Owner.IsAbnormalState(UnitCtrl.eAbnormalState.POISON);
+                    flag = _target.Owner.IsPoisonState();
                     break;
                 case eIfType.VENOM:
                     flag = _target.Owner.IsAbnormalState(UnitCtrl.eAbnormalState.VENOM);
@@ -130,6 +130,30 @@ namespace Elements
                 case eIfType.MULTI_BOSS:
                     flag = _target.Owner.IsPartsBoss;
                     break;
+                case eIfType.TARGET_HP:
+                    flag = (long)_target.Owner.Hp == (long)_target.Owner.MaxHp;
+                    break;
+                case eIfType.BARRIER_COUNT:
+                    flag = (double)_target.Owner.GetBarrierTypeCount() >= (double)_valueDictinary[eValueNumber.VALUE_3];
+                    break;
+                case eIfType.BARRIER_ATK:
+                    flag = _target.Owner.IsAbnormalState(UnitCtrl.eAbnormalStateCategory.DAMAGE_RESISTANCE_ATK);
+                    break;
+                case eIfType.BARRIER_MGC:
+                    flag = _target.Owner.IsAbnormalState(UnitCtrl.eAbnormalStateCategory.DAMAGE_RESISTANCE_MGK);
+                    break;
+                case eIfType.BARRIER_ATK_DRAIN:
+                    flag = _target.Owner.IsAbnormalState(UnitCtrl.eAbnormalState.DRAIN_ATK);
+                    break;
+                case eIfType.BARRIER_MGC_DRAIN:
+                    flag = _target.Owner.IsAbnormalState(UnitCtrl.eAbnormalState.DRAIN_MGC);
+                    break;
+                case eIfType.BARRIER_BOTH_ANY:
+                    flag = _target.Owner.IsAbnormalState(UnitCtrl.eAbnormalStateCategory.DAMAGE_RESISTANCE_BOTH);
+                    break;
+                case eIfType.BARRIER_BOTH_DRAIN:
+                    flag = _target.Owner.IsAbnormalState(UnitCtrl.eAbnormalState.DRAIN_BOTH);
+                    break;
                 case eIfType.BARRIER:
                     flag = _target.Owner.IsBarrierState();
                     break;
@@ -159,16 +183,15 @@ namespace Elements
                     {
                         var filterUnit = new HashSet<UnitCtrl>();
                         int filterType = (ActionDetail1 == 2000 ? 1 : 2);
-                        for (int index = 0; index < TargetList.Count; ++index)
+                        for (int index = 0; index < TargetList.Count && index < TargetNum; ++index)
                         {
-                            if (TargetList[index].Owner.AtkType == filterType)
-                                filterUnit.Add(TargetList[index].Owner);
+                            var owner = TargetList[index].Owner;
+                            if (owner.GetIsProtected())
+                                owner = owner.ProtectionTargetData.ProtectionParts.Owner;
+                            if (owner.AtkType == filterType)
+                                filterUnit.Add(owner);
                         }
-                        int threshold = (int)_valueDictinary[eValueNumber.VALUE_3];
-                        if (threshold <= filterUnit.Count)
-                        {
-                            flag = true;
-                        }
+                        flag = filterUnit.Count >= BattleUtil.DoubleToInt(Value[eValueNumber.VALUE_3]);
                     }
                     else if (ActionDetail1 >= 3000)
                     {
@@ -245,6 +268,7 @@ namespace Elements
             {
                 eIfAbnormalState.FEAR => _target.Owner.IsAbnormalState(UnitCtrl.eAbnormalState.FEAR),
                 eIfAbnormalState.SPY => _target.Owner.IsAbnormalState(UnitCtrl.eAbnormalState.SPY),
+                eIfAbnormalState.FLIGHT => _target.Owner.IsAbnormalState(UnitCtrl.eAbnormalState.FLIGHT),
                 _ => false,
             };
         }
@@ -252,6 +276,7 @@ namespace Elements
     public enum eIfAbnormalState
     {
         FEAR,
-        SPY
+        SPY,
+        FLIGHT
     }
 }

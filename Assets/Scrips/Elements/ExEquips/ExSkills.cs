@@ -187,7 +187,9 @@ namespace Elements
 
         private UnitCtrl owner;
 
-        //private ExSkillScriptable exSkillScriptable;
+        public bool IsExceedSkill { get; set; }
+
+        private ExSkillScriptable exSkillScriptable;
 
         private Skill skill;
 
@@ -205,10 +207,10 @@ namespace Elements
         public void Initialize(int _id, UnitCtrl _owner, UnitActionController _actionController, BattleManager _battleManager)
         {
             owner = _owner;
-            //exSkillScriptable = ManagerSingleton<ResourceManager>.Instance.LoadResourceImmediately(eResourceId.EQUIPMANT_SKILL, _id) as ExSkillScriptable;
-            skill = _actionController.CreateExSkill(_id, null, this);
+            exSkillScriptable = PCRCaculator.ABExTool.LoadExSkillScriptable(_id);
+            skill = _actionController.CreateExSkill(_id, exSkillScriptable, this);
             if (UseCoolTime)
-                _battleManager.AppendCoroutine(updateCoolTime(_battleManager), ePauseType.SYSTEM);
+                _battleManager.AppendCoroutine(updateCoolTime(_battleManager), ePauseType.SYSTEM, owner);
         }
 
         private IEnumerator updateCoolTime(BattleManager _battleManager)
@@ -219,7 +221,7 @@ namespace Elements
                 {
                     if (coolTime > 0f)
                     {
-                        coolTime -= _battleManager.FNHFJLAENPF;
+                        coolTime -= _battleManager.DeltaTime;
                     }
                     if (coolTime <= 0f)
                     {

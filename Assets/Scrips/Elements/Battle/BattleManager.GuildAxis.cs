@@ -272,7 +272,7 @@ namespace Elements.Battle
             void Watch(UnitCtrl unit, int slot)
             {
                 unit.SemanOnChangeState += (_, state) => {
-                    if (state == UnitCtrl.ActionState.SKILL_1 && ReferenceEquals(axis, ImportedAxis)) axis.Ub(slot, AxisSecond);
+                    if (state == UnitCtrl.ActionState.UNION_BURST && ReferenceEquals(axis, ImportedAxis)) axis.Ub(slot, AxisSecond);
                 };
                 unit.SemanOnStartAction += (_, skill) => { if (ReferenceEquals(axis, ImportedAxis)) axis.Skill(slot, skill, true, AxisSecond); };
                 unit.AxisOnExecAction += (_, skill) => { if (ReferenceEquals(axis, ImportedAxis)) axis.Skill(slot, skill, false, AxisSecond); };

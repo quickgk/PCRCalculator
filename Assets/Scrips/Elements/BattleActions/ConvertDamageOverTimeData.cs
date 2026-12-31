@@ -3,6 +3,12 @@ using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
+#if DONT_USE_EX
+using TickDamage = System.Int64;
+#else
+using TickDamage = Elements.LongWithEx;
+#endif
+
 namespace Elements
 {
     public class ConvertDamageOverTimeData
@@ -14,8 +20,9 @@ namespace Elements
         public UnitCtrl Source { get; set; }
         public double DamageCutValue { get; set; }
         public int NumberOfDamage { get; set; }
-        public List<long> DamageList { get; set; } = new List<long>();
+        public List<TickDamage> DamageList { get; set; } = new List<TickDamage>();
         public ConvertDamageOverTimeAction OwnerAction { get; set; }
+        public eStateIconType IconType { get; set; }
 
 
         // RVA: 0x3581DF8 Offset: 0x3581DF8 VA: 0x3581DF8
@@ -44,7 +51,7 @@ namespace Elements
         {
             Timer = 0;
             Enable = false;
-            Target.OnChangeState?.Invoke(Target, eStateIconType.CONVERT_DAMAGE_OVER_TIME, false);
+            Target.OnChangeState?.Invoke(Target, IconType, false);
             if (_resetDamage)
             {
                 DamageList.Clear();
@@ -52,9 +59,13 @@ namespace Elements
         }
 
         // RVA: 0x3582068 Offset: 0x3582068 VA: 0x3582068
-        public void AddDamage(long _value)
+        public void AddDamage(TickDamage _value)
         {
+#if DONT_USE_EX
             if (_value != 0)
+#else
+            if (!_value.StrictlyEquals(0L))
+#endif
             {
                 bool empty = DamageList.Count == 0;
                 for(int i = 0; i < NumberOfDamage; ++ i)

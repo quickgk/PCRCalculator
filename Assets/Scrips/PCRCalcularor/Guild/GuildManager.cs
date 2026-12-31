@@ -134,6 +134,10 @@ namespace PCRCaculator.Guild
         private readonly List<int> labyrinthStageTypes = new();
         private readonly List<int> labyrinthWaveGroupIds = new();
         private readonly List<int[]> labyrinthWaveGroupOptionIcons = new();
+        private int[] eventEffectIds = Array.Empty<int>();
+        private int[] eventOptions = Array.Empty<int>();
+        private int eventSupportUnitId;
+        private long? sekaiCurrentBossHp;
         private int specialInputValue;
         public Image backgroundImage;
         public GameObject setImageButton;
@@ -232,20 +236,6 @@ namespace PCRCaculator.Guild
                 return MainManager.Instance.AbyssWaveGroupDataDic;
             }
         }
-        public static Dictionary<int, int> AbyssQuestFilterDic
-        {
-            get
-            {
-                return MainManager.Instance.AbyssQuestFilterDic;
-            }
-        }
-        public static Dictionary<int, int> AbyssBossFilterDic
-        {
-            get
-            {
-                return MainManager.Instance.AbyssBossFilterDic;
-            }
-        }
         public static Dictionary<int, WaveGroupDataBase> MirageWaveGroupDataDic
         {
             get
@@ -266,14 +256,15 @@ namespace PCRCaculator.Guild
         }
         private const int SpecialBossPrefixDivisor = 10000000;
         public int BossType => selectedBossEnemyids[0] / 100000000;
-        public bool IsGuildBoss { get => BossType == 4; }
+        public bool IsGuildBoss => IsGuildBossId(selectedBossEnemyids[0]);
         public bool IsDungeonBoss { get => BossType == 5; }
         public bool IsMirageBoss { get => IsMirageBossId(selectedBossEnemyids[0]); }
-        public bool IsTalentQuestBoss { get => BossType == 8; }
+        public bool IsTalentQuestBoss => IsTalentQuestBossId(selectedBossEnemyids[0]);
         public bool IsAbyssBoss { get => BossType == 9; }
         public bool IsLabyrinthBoss { get => IsLabyrinthBossId(selectedBossEnemyids[0]); }
-        public bool IsGuildBossId(int id) => id / 100000000 == 4;
-        public bool IsTalentQuestBossId(int id) => id / 100000000 == 8;
+        private static EventBattleStage FindEventStage(int id) => MainManager.Instance?.databaseCache.EventBattles.Find(id);
+        public bool IsGuildBossId(int id) => id / 100000000 == 4 && FindEventStage(id) == null;
+        public bool IsTalentQuestBossId(int id) => id / 100000000 == 8 && FindEventStage(id) == null;
         public bool IsAbyssBossId(int id) => id / 100000000 == 9;
         public bool IsDungeonBossId(int id) => id / 100000000 == 5;
         public bool IsMirageBossId(int id)
@@ -306,6 +297,7 @@ namespace PCRCaculator.Guild
         {
             if (enemyIds == null)
                 return 0;
+            if (enemyIds.Length > 0 && FindEventStage(enemyIds[0]) is { } stage) return stage.WaveGroupId;
             return specialEnemyIds.Values
                 .FirstOrDefault(selection => selection.WaveGroupId != 0 && selection.EnemyIds.SequenceEqual(enemyIds))
                 .WaveGroupId;
@@ -402,6 +394,9 @@ namespace PCRCaculator.Guild
             yield return null;
             //Load();
             //LoadAddedPlayerData();
+#if UNITY_5_3_OR_NEWER
+            InitEventQuestControls();
+#endif
             RefreshOnStart();
 #if UNITY_EDITOR_WIN || UNITY_EDITOR_OSX || (!UNITY_EDITOR && (UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX))
             AddAxisImportButton();
@@ -701,21 +696,12 @@ namespace PCRCaculator.Guild
         public void UpdateAbyssFirstDropdownOptions()
         {
             Dropdown firstDropdown = dropdowns_ChooseAbyssBoss[0];
+            int previous = firstDropdown.value;
+            var periods = MainManager.Instance.AbyssPeriods;
             firstDropdown.ClearOptions();
-
-            List<string> firstDropdownOptions = new List<string>();
-
-            if (AbyssWaveGroupDataDic != null)
-            {
-                int optionCount = Mathf.CeilToInt(AbyssWaveGroupDataDic.Count / 15.0f);
-
-                for (int i = 1; i <= optionCount; i++)
-                {
-                    firstDropdownOptions.Add($"第{i}期");
-                }
-            }
-
-            firstDropdown.AddOptions(firstDropdownOptions);
+            firstDropdown.AddOptions(periods.Select((_, i) => $"第{i + 1}期").ToList());
+            if (periods.Count > 0)
+                firstDropdown.value = Mathf.Clamp(previous, 0, periods.Count - 1);
         }
 
         public void UpdateAbyssThirdDropdownOptions()
@@ -743,45 +729,20 @@ namespace PCRCaculator.Guild
         }
         public void OnChooseAbyssDropDownChanged()
         {
-            int firstOption = dropdowns_ChooseAbyssBoss[0].value;
-            int secondOption = dropdowns_ChooseAbyssBoss[1].value;
-            int thirdOption = dropdowns_ChooseAbyssBoss[2].value + 1;
-
-            Dictionary<int, int> sourceDic;
-            if (secondOption == 0)
-            {
-                // 当 firstOption 为 0 时，使用 AbyssQuestFilterDic
-                sourceDic = AbyssQuestFilterDic;
-            }
-            else
-            {
-                // 当 firstOption 大于 0 时，使用 AbyssBossFilterDic
-                sourceDic = AbyssBossFilterDic;
-            }
-            var sortedAbyssIds = sourceDic.Keys
-                .OrderBy(x => x)
-                .ToArray();
-
-            int selectedAbyssId = sortedAbyssIds[firstOption];
-            int abyssWaveGroupIdPrefix = sourceDic[selectedAbyssId];
-
-            // 构造wave_group_id
-            // 格式: abyssWaveGroupIdPrefix(第1-5位) + secondOption(第6位) + thirdOption(第7位) + 00(最后2位)
-            int waveGroupId = abyssWaveGroupIdPrefix + secondOption * 1000 + thirdOption * 100;
-
-            WaveGroupId = waveGroupId;
-            var matchingData = AbyssWaveGroupDataDic?.Values
-                .FirstOrDefault(data => data.wave_group_id == waveGroupId);
-            if (matchingData != null)
-            {
-                specialEnemyid = matchingData.enemy_ids.ToArray();
-                SetBossImages(specialEnemyid, AbyssEnemyParameterDic);
-            }
-            else
-            {
-                Debug.LogError($"未找到匹配的wave group数据: {waveGroupId}");
-            }
+            var periods = MainManager.Instance.AbyssPeriods;
+            int index = dropdowns_ChooseAbyssBoss[0].value;
+            int position = dropdowns_ChooseAbyssBoss[1].value;
+            int difficulty = dropdowns_ChooseAbyssBoss[2].value + 1;
+            int? wave = index >= 0 && index < periods.Count
+                ? periods[index].GetWaveGroupId(position, difficulty) : null;
+            var group = wave.HasValue
+                ? AbyssWaveGroupDataDic?.Values.FirstOrDefault(data => data.wave_group_id == wave.Value)
+                : null;
+            WaveGroupId = group?.wave_group_id ?? 0;
+            specialEnemyid = group?.enemy_ids.ToArray() ?? Array.Empty<int>();
+            SetBossImages(specialEnemyid, AbyssEnemyParameterDic);
         }
+
         public void UpdateSecretDungeonFirstDropdownOptions()
         {
             Dropdown firstDropdown = dropdowns_ChooseSecretDungeonBoss[0];
@@ -1469,21 +1430,66 @@ namespace PCRCaculator.Guild
         {
             if (!toggles_ChooseType[0].isOn)
             {
-                var bossid = specialInput.text.Split(',').Select(x => int.Parse(x, NumberStyles.Any)).ToArray();
-                if (bossid.All(enemyId => TowerEnemyParameterDic.ContainsKey(enemyId)
+                // StoryRaid: Boss IDs | active burst effects | burst-end effects | support unit ID
+                // Invasion: Boss IDs | equipped relic IDs | zero-based party index
+                // Trial: Boss ID | enabled quest IDs. Sekai: Boss ID | current raid HP (zero after defeat).
+                var fields = specialInput.text.Split('|');
+                int[] ReadIds(int index) => index >= fields.Length || string.IsNullOrWhiteSpace(fields[index])
+                    ? Array.Empty<int>() : fields[index].Split(',').Select(int.Parse).ToArray();
+                int[] bossid;
+                try
+                {
+                    bossid = ReadIds(0);
+                    bool sekai = bossid.Length > 0 && FindEventStage(bossid[0])?.Category == eBattleCategory.GLOBAL_RAID;
+                    sekaiCurrentBossHp = sekai && fields.Length > 1 && !string.IsNullOrWhiteSpace(fields[1])
+                        ? long.Parse(fields[1]) : (long?)null;
+                    if (sekaiCurrentBossHp < 0) throw new FormatException();
+                    eventEffectIds = sekai ? Array.Empty<int>() : ReadIds(1);
+                    eventOptions = ReadIds(2);
+                    eventSupportUnitId = fields.Length > 3 && !string.IsNullOrWhiteSpace(fields[3]) ? int.Parse(fields[3]) : 0;
+                }
+                catch (Exception error) when (error is FormatException || error is OverflowException)
+                {
+                    bossid = Array.Empty<int>();
+                }
+                if (bossid.Length > 0 && FindEventStage(bossid[0]) is { SystemId: eSystemId.INVASION } invasion)
+                {
+                    string message = MainManager.Instance.databaseCache.EventBattles.InvasionRelics
+                        .LoadoutError(invasion.InvasionScheduleId, eventEffectIds);
+                    if (message != null || eventOptions.Length > 1 || eventOptions.Any(i => i < 0 || i >= InvasionTempData.MAX_PARTY_COUNT))
+                    {
+                        MainManager.Instance.WindowConfigMessage(message ?? "请检查讨魔战线队伍序号（0～2）。", null);
+                        specialEnemyid = new[] { 0 };
+                        WaveGroupId = 0;
+                        return;
+                    }
+                }
+                if (bossid.Length > 0 && FindEventStage(bossid[0])?.BurstEffects is { } effects
+                    && eventEffectIds.Concat(eventOptions).Any(id => !effects.ContainsKey(id)))
+                {
+                    MainManager.Instance.WindowConfigMessage("当前波组没有指定的剧情团战效果。", null);
+                    specialEnemyid = new[] { 0 };
+                    WaveGroupId = 0;
+                    return;
+                }
+                if (bossid.Length > 0 && bossid.All(enemyId => TowerEnemyParameterDic.ContainsKey(enemyId)
+                    || MainManager.Instance.databaseCache.EventBattles.Enemies.ContainsKey(enemyId)
                     || EnemyDataDic.ContainsKey(enemyId)))
                 {
                     var inputEnemyDataDic = bossid.Distinct().ToDictionary(
                         enemyId => enemyId,
                         enemyId => TowerEnemyParameterDic.TryGetValue(enemyId, out var enemyData)
-                            ? enemyData : EnemyDataDic[enemyId]);
+                            ? enemyData : MainManager.Instance.databaseCache.EventBattles.Enemies.TryGetValue(enemyId, out var battleEnemy)
+                                ? battleEnemy : EnemyDataDic[enemyId]);
                     specialEnemyid = bossid;
                     WaveGroupId = GetSpecialEnemyWaveGroupId(bossid);
                     SetBossImages(specialEnemyid, inputEnemyDataDic);
                 }
                 else
                 {
-                    MainManager.Instance.WindowConfigMessage("bossID无效！", null);
+                    var message = bossid.Select(MainManager.Instance.databaseCache.EventBattles.MissingUnitMessage)
+                        .FirstOrDefault(reason => reason != null);
+                    MainManager.Instance.WindowConfigMessage(message ?? "bossID无效！", null);
                     specialEnemyid = new[] { 0 };
                     WaveGroupId = 0;
                 }
@@ -1510,6 +1516,13 @@ namespace PCRCaculator.Guild
             }
             else
             {
+#if UNITY_5_3_OR_NEWER
+                if (eventToggle != null && eventToggle.isOn)
+                {
+                    if (!ApplyEventQuest(group)) return;
+                }
+                else
+#endif
                 if (toggles_ChooseType[1].isOn)
                 {
                     if (!TryApplyTalentQuestSelection())
@@ -1518,6 +1531,11 @@ namespace PCRCaculator.Guild
                 else if (toggles_ChooseType[2].isOn)
                 {
                     OnChooseAbyssDropDownChanged();
+                    if (specialEnemyid.Length == 0)
+                    {
+                        MainManager.Instance.WindowConfigMessage("当前期数没有对应的深渊关卡。", null);
+                        return;
+                    }
                 }
                 else if (toggles_ChooseType[4].isOn)
                 {
@@ -1542,6 +1560,31 @@ namespace PCRCaculator.Guild
             }
 
             group.selectedEnemyIDs = toggles_ChooseType[0].isOn ? enemyId : specialEnemyid;
+            group.trialClanBattleInfinityHpModeKey = null;
+#if UNITY_5_3_OR_NEWER
+            if (toggles_ChooseType[0].isOn && clanTrial != null && clanTrial.value > 0)
+                group.SetClanTrial(enemyId[0], clanTrial.value == 2);
+#endif
+            if (group.selectedEnemyIDs?.Length > 0 && FindEventStage(group.selectedEnemyIDs[0]) is { } stage)
+            {
+                SettingData.limitTime = stage.LimitTime;
+                if (stage.Category == eBattleCategory.LEGION_BATTLE_SUB)
+                {
+                    group.sreBurstDown = eventEffectIds.Select(id =>
+                        new StoryRaidEventBurstDownParameter { BattleBonusId = id }).ToArray();
+                    group.sreBurstEnd = eventOptions.ToArray();
+                    group.sreSupportUnitId = eventSupportUnitId;
+                }
+                else if (stage.Category == eBattleCategory.TRIAL_BATTLE)
+                    group.trialBattleInfinityHpActiveQuestIds = eventEffectIds.ToArray();
+                else if (stage.Category == eBattleCategory.GLOBAL_RAID)
+                    group.sekaiCurrentBossHp = sekaiCurrentBossHp;
+                else if (stage.SystemId == eSystemId.INVASION)
+                {
+                    group.invasionRelicIds = eventEffectIds.ToArray();
+                    group.invasionPartyIndex = eventOptions.FirstOrDefault();
+                }
+            }
             group.isSpecialBoss = false;//!isGuildBoss;
             group.talentQuestMap = dropdowns_ChooseTalentQuestBoss[0].value;
             group.talentQuestArea = dropdowns_ChooseTalentQuestBoss[1].value;
@@ -1785,7 +1828,10 @@ namespace PCRCaculator.Guild
             bool isAbyssBoss = boss_id == -1 ? IsAbyssBoss : IsAbyssBossId(boss_id);
             bool isMirageBoss = boss_id == -1 ? IsMirageBoss : IsMirageBossId(boss_id);
 
+            var events = MainManager.Instance.databaseCache.EventBattles;
+            if (events.MissingUnitMessage(enemy_id) is string message) throw new InvalidOperationException(message);
             return SettingData.changedEnemyDataDic.TryGetValue(enemy_id, out EnemyData data) ? data :
+                   events.Enemies.TryGetValue(enemy_id, out var eventEnemy) ? eventEnemy :
                    isTalentQuestBoss ? TalentQuestEnemyParameterDic[enemy_id] :
                    isAbyssBoss ? AbyssEnemyParameterDic[enemy_id] :
                    LabyrinthEnemyParameterDic.ContainsKey(enemy_id) ? LabyrinthEnemyParameterDic[enemy_id] :
@@ -1799,6 +1845,28 @@ namespace PCRCaculator.Guild
             MainManager.Instance.WindowConfigMessage(guildMonthNames[month] + "的怪物数据丢失，无法继续！",null, null);
             return false;
         }*/
+        private void RestoreInitialBossType()
+        {
+#if UNITY_5_3_OR_NEWER
+            if (RestoreEventQuest()) return;
+#endif
+            switch (BossType)
+            {
+                case 8:
+                    toggles_ChooseType[1].isOn = true;
+                    break;
+                case 9:
+                    toggles_ChooseType[2].isOn = true;
+                    break;
+                case 5:
+                    toggles_ChooseType[3].isOn = true;
+                    break;
+                case 7:
+                    toggles_ChooseType[4].isOn = true;
+                    break;
+            }
+        }
+
         private void RefreshOnStart()
         {
             isInit = true;
@@ -1836,21 +1904,7 @@ namespace PCRCaculator.Guild
                 toggles_ChooseBoss[0].isOn = true;
             else
                 toggles_ChooseBoss[1].isOn = true;
-            switch (BossType)
-            {
-                case 8:
-                    toggles_ChooseType[1].isOn = true;
-                    break;
-                case 9:
-                    toggles_ChooseType[2].isOn = true;
-                    break;
-                case 5:
-                    toggles_ChooseType[3].isOn = true;
-                    break;
-                case 7:
-                    toggles_ChooseType[4].isOn = true;
-                    break;
-            }
+            RestoreInitialBossType();
             //FinishChooseBossButton();
             calSlider.value = (int)(Math.Log(SettingData.calSpeed, 2) + 3);
             if (data.timeLineData == null)
@@ -1964,6 +2018,9 @@ namespace PCRCaculator.Guild
         }
         public void UpdateTooglesChooseType()
         {
+#if UNITY_5_3_OR_NEWER
+            if (RestoreEventQuest()) return;
+#endif
             if (IsLabyrinthBoss)
             {
                 if (toggles_ChooseType.Count > 5)
@@ -2187,7 +2244,9 @@ namespace PCRCaculator.Guild
                 if (selectedBossEnemyids[i] > 0)
                 {
                     EnemyData enemyParam = null;
-                    if (IsTalentQuestBoss && TalentQuestEnemyParameterDic != null && TalentQuestEnemyParameterDic.ContainsKey(selectedBossEnemyids[i]))
+                    if (MainManager.Instance.databaseCache.EventBattles.Enemies.TryGetValue(selectedBossEnemyids[i], out var eventEnemy))
+                        enemyParam = eventEnemy;
+                    else if (IsTalentQuestBoss && TalentQuestEnemyParameterDic != null && TalentQuestEnemyParameterDic.ContainsKey(selectedBossEnemyids[i]))
                     {
                         enemyParam = TalentQuestEnemyParameterDic[selectedBossEnemyids[i]];
                     }
@@ -2245,7 +2304,7 @@ namespace PCRCaculator.Guild
             }
             SetBattleEffectPictures();
             if (relicButton != null)
-                relicButton.SetActive(IsLabyrinthBoss);
+                relicButton.SetActive(IsLabyrinthBoss || FindEventStage(selectedBossEnemyids[0])?.SystemId == eSystemId.INVASION);
             // else
             // {
             //     bossPicture.sprite = ABExTool.GetSprites(ABExTool.SpriteType.角色图标, EnemyDataDic[selectedBossEnemyids[0]].unit_id);
@@ -2262,7 +2321,9 @@ namespace PCRCaculator.Guild
 #if UNITY_5_3_OR_NEWER
             RefreshOpeningHpEnemies(data);
 #endif
-            if (IsGuildBoss)
+            if (FindEventStage(selectedBossEnemyids[0]) is { } stage)
+                BossText.text = $"{SeriesLabel((stage.SystemId, stage.ScheduleId))} {QuestLabel(selectedBossEnemyids[0])}";
+            else if (IsGuildBoss)
             {
                 string des = "";
                 switch (data.currentTurn)
@@ -2284,7 +2345,10 @@ namespace PCRCaculator.Guild
                         break;
                 }
                 des += $"{data.currentGuildEnemyNum + 1}";
-                BossText.text = $"{data.currentGuildMonth}期 {guildMonthNames[(data.currentGuildMonth - 1000 + 11) % 12]} {des} {EnemyDataDic[selectedBossEnemyids[0]].name}";
+                var trial = data.trialClanBattleInfinityHpModeKey.HasValue
+                    ? (data.trialBattleInfinityHpActiveQuestIds?.Contains(selectedBossEnemyids[0]) == true ? "试用（无限 HP） " : "试用 ")
+                    : "";
+                BossText.text = $"{trial}{data.currentGuildMonth}期 {guildMonthNames[(data.currentGuildMonth - 1000 + 11) % 12]} {des} {EnemyDataDic[selectedBossEnemyids[0]].name}";
             }
             else if (IsTalentQuestBoss)
             {
@@ -3092,8 +3156,7 @@ namespace PCRCaculator.Guild
 
         public static void SaveSettingData(GuildSettingData settingData)
         {
-            SaveManager.Save(settingData);
-            SaveManager.Save(CreateOpeningHpBackup(settingData));
+            SaveManager.SaveTogether(settingData, CreateOpeningHpBackup(settingData));
         }
 
         private static void RestoreOpeningHpBackup(GuildSettingData settingData)
@@ -3256,6 +3319,8 @@ namespace PCRCaculator.Guild
         {
             if (enemy.unit_id < 300000 || enemy.unit_id > 399999)
                 return enemy.baseData.RealHp;
+            if (group.sekaiCurrentBossHp is long hp && FindEventStage(enemy.enemy_id)?.Category == eBattleCategory.GLOBAL_RAID)
+                return hp == 0 ? 1L : hp;
             if (group.isViolent) return Math.Max(0L, enemy.baseData.RealHp / 2 - 1);
             long current = enemy.baseData.GetTruncatedParameter(eParamType.HP);
             return current == 0 ? enemy.baseData.RealHp : current;
@@ -3634,23 +3699,11 @@ namespace PCRCaculator.Guild
         /// </summary>
         public void CalcTalentFormationBonus(bool isBattle = false)
         {
-            // 如果未开启"骑士增强"功能，则直接返回
-            // if (!_IsReleasedKnightEnhance)
-            //     return;
-
-            // 创建一个字典来统计每个天赋ID的出现次数
-            Dictionary<int, int> talentCountDict = new Dictionary<int, int>();
-            // List<int> talentIds = new List<int>();
-            // 遍历当前我方编队中的所有单位
-            var unitList = SettingData.GetCurrentPlayerGroup().playerData.playrCharacters;
-            if (isBattle)
-            {
-                unitList = MyGameCtrl.Instance.tempData.playerList;
-            }
-            for (int i = 1; i <= 5; i++)
-            {
-                talentCountDict[i] = 0;
-            }
+            UnitTalentFormationBonusDictionary.Clear();
+            var talentCountDict = new Dictionary<int, int>();
+            var unitList = isBattle
+                ? MyGameCtrl.Instance.tempData.playerList
+                : SettingData.GetCurrentPlayerGroup().playerData.playrCharacters;
             if (unitList != null)
             {
                 for (int i = 0; i < unitList.Count; i++)
@@ -3677,23 +3730,15 @@ namespace PCRCaculator.Guild
                 }
             }
 
-            // 遍历统计好的天赋次数字典
             foreach (var pair in talentCountDict)
-            {
-                int talentId = pair.Key;
-                int count = pair.Value;
-
-                long bonus = 0;
-                bonus = GetTalentBonusPermyriad(talentId, count, isBattle);
-                if (UnitTalentFormationBonusDictionary != null)
-                {
-                    UnitTalentFormationBonusDictionary[talentId] = bonus;
-                }
-            }
+                UnitTalentFormationBonusDictionary[pair.Key] = GetTalentBonusPermyriad(pair.Key, pair.Value, isBattle);
         }
+
         public long GetTalentBonusPermyriad(int talentId, int count, bool isBattle = false) // present
         {
             var bossId = isBattle ? MyGameCtrl.Instance.tempData.guildEnemy[0].enemy_id : selectedBossEnemyids[0];
+            if (FindEventStage(bossId) is { } stage)
+                return stage.GetTalentBonusPermyriad(talentId, count);
             var waveGroupId = isBattle ? MyGameCtrl.Instance.tempData.waveGroupId : WaveGroupId;
             var formationData = IsTalentQuestBossId(bossId) || IsAbyssBossId(bossId) || IsMirageBossId(bossId)
                 || (waveGroupId != 0 && specialEnemyIds.Values.Any(selection => selection.WaveGroupId == waveGroupId))
@@ -3919,6 +3964,8 @@ namespace PCRCaculator.Guild
         {
             string des = "";
             var data = GetCurrentPlayerGroup();
+            if (MainManager.Instance.databaseCache.EventBattles.Find(data.selectedEnemyIDs[0]) is { } stage)
+                return $"{stage.Category} {data.selectedEnemyIDs[0]}";
             if (data.selectedEnemyIDs[0] / 100000000 == 8)
             {
                 des += data.talentQuestMap switch
@@ -4035,6 +4082,22 @@ namespace PCRCaculator.Guild
         public Dictionary<int, int> labyrinthOwnedUnitTalentCounts = new();
         public int labyrinthQuestId;
         public int labyrinthDifficulty;
+        public StoryRaidEventBurstDownParameter[] sreBurstDown;
+        public int[] sreBurstEnd;
+        public int sreSupportUnitId;
+        public int[] trialBattleInfinityHpActiveQuestIds;
+        public int? trialClanBattleInfinityHpModeKey;
+
+        // Local trial selection uses the chosen clan boss as the key for the same
+        // membership test used by the simulator request. A regular fight has no key.
+        public void SetClanTrial(int enemyId, bool infinite)
+        {
+            trialClanBattleInfinityHpModeKey = enemyId;
+            trialBattleInfinityHpActiveQuestIds = infinite ? new[] { enemyId } : Array.Empty<int>();
+        }
+        public long? sekaiCurrentBossHp;
+        public int invasionPartyIndex;
+        public int[] invasionRelicIds = Array.Empty<int>();
         public int labyrinthFloor;
         public int labyrinthBossType;
         public int labyrinthWaveGroupId;

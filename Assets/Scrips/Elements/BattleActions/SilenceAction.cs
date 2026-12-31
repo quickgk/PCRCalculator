@@ -7,6 +7,8 @@ namespace Elements
 {
   public class SilenceAction : ActionParameter
   {
+    private const int IGNORE_DEBUFF_IMMUNE_VALUE = 1;
+
     public override void ExecActionOnStart(
       Skill _skill,
       UnitCtrl _source,
@@ -23,10 +25,15 @@ namespace Elements
       ValueDictionary _valueDictionary)
     {
       base.ExecAction(_source, _target, _num, _sourceActionController, _skill, _starttime, _enabledChildAction, _valueDictionary);
-      // double pp = _valueDictionary[eValueNumber.VALUE_3] * (double)BattleUtil.GetDodgeByLevelDiff(_skill.Level, _target);
-      double pp = BattleUtil.CalcDodgeByLevelDiffUseParam(_skill.Level, _source, _target, IsExEquipSkillAction, (float)_valueDictionary[eValueNumber.VALUE_3]);
-      var randomData = new RandomData(_source, _target.Owner, ActionId, 14, (float)pp);
-      if (BattleManager.Random(0.0f, 1f, ref randomData) < pp)
+      bool forced = _target.Owner.TryUseForceHit(eActionType.SILENCE, ActionDetail1)
+          || ((eSilenceType)ActionDetail1 == eSilenceType.UB && ActionDetail2 == 1);
+      var randomData = new RandomData(_source, _target.Owner, ActionId, 14, 0);
+      float roll = BattleManager.DrawRoll(ref randomData);
+      float pp = forced ? 1f : BattleUtil.CalcHitRateByLevelDiffUseParam(_skill.Level, _source, _target,
+          IsExEquipSkillAction, (float)_valueDictionary[eValueNumber.VALUE_3]);
+      randomData.targetResult = pp;
+      BattleManager.RecordHit(randomData, forced || roll < pp, forced ? "必中" : null);
+      if (forced || roll < pp)
       {
         UnitCtrl.eAbnormalState _abnormalState = UnitCtrl.eAbnormalState.SILENCE;
         switch ((eSilenceType)ActionDetail1)
@@ -37,9 +44,12 @@ namespace Elements
           case eSilenceType.UB:
             _abnormalState = UnitCtrl.eAbnormalState.UB_SILENCE;
             break;
+          case eSilenceType.BERSERK:
+            _abnormalState = UnitCtrl.eAbnormalState.BERSERK;
+            break;
         }
         AppendIsAlreadyExeced(_target.Owner, _num);
-        _target.Owner.SetAbnormalState(_source, _abnormalState, AbnormalStateFieldAction == null ? (float)_valueDictionary[eValueNumber.VALUE_1] : 90f, this, _skill);
+        _target.Owner.SetAbnormalState(_source, _abnormalState, AbnormalStateFieldAction == null ? (float)_valueDictionary[eValueNumber.VALUE_1] : 90f, this, _skill, _isIgnoreDebuffImmune: IsIgnoreDebuffImmune());
       }
       else
       {
@@ -53,17 +63,20 @@ namespace Elements
       }
     }
 
-    public override void SetLevel(float _level)
+    public override void SetLevel(int _level)
     {
       base.SetLevel(_level);
       Value[eValueNumber.VALUE_1] = MasterData.action_value_1 + MasterData.action_value_2 * _level;
       Value[eValueNumber.VALUE_3] = MasterData.action_value_3 + MasterData.action_value_4 * _level;
     }
 
+    public override bool IsIgnoreDebuffImmune() => BattleUtil.Approximately((double)Value[eValueNumber.VALUE_6], 1.0);
+
     private enum eSilenceType
     {
       NORMAL,
       UB,
+      BERSERK,
     }
   }
 }

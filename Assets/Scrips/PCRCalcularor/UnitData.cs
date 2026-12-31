@@ -76,30 +76,56 @@ namespace PCRCaculator
         public int unitId;
         public string unitName;
         public PositionType unitPositionType;
-        public List<BaseData> raritydatas = new List<BaseData>();
+        public List<double[]> raritydatas = new List<double[]>();
         public List<double[]> ratitydatas_rate = new List<double[]>();
         public int unit_material_id { get => (unitId - 100001) / 100 + 31000; }//这个材质id暂时没用
         public UnitRankData rankData;
         public UnitDetailData detailData;
         public UnitSkillData skillData;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public UnitSkillData conversionSkillData;
+
+        internal UnitSkillData GetSkillData(int rarity)
+            => rarity >= 6 && conversionSkillData != null ? conversionSkillData : skillData;
+
+        public SQL.unlock_rarity_6[] unlockRarity6;
+
+        private BaseData AddHighRarityParameters(BaseData result, UnitData unit, bool forDamagedEnergy)
+        {
+            var slots = unit.unlock_rarity_6_item;
+            if (unit.rarity != 5 || slots == null) return result;
+
+            SQL.unlock_rarity_6 GetSlot(byte slotId, int level)
+            {
+                if (forDamagedEnergy && level <= 0) return null;
+                byte unlockLevel = unchecked((byte)level);
+                var row = unlockRarity6 == null ? null : Array.Find(unlockRarity6,
+                    r => r.slot_id == slotId && r.unlock_level == unlockLevel);
+                if (forDamagedEnergy && row == null)
+                    throw new KeyNotFoundException($"unlock_rarity_6: unit={unitId}, slot={slotId}, level={unlockLevel}");
+                return row;
+            }
+
+            var first = GetSlot(1, slots.slot_1);
+            var second = GetSlot(2, slots.slot_2);
+            var third = GetSlot(3, slots.slot_3);
+            for (int i = 0; i < result.dataint.Length; i++)
+            {
+                var type = (eParamType)(i + 1);
+                int sum = unchecked((first?.GetParam(type) ?? 0) + (second?.GetParam(type) ?? 0)
+                    + (third?.GetParam(type) ?? 0));
+                long current = result.GetTruncatedParameter(type);
+                long total = forDamagedEnergy || type == eParamType.HP
+                    ? unchecked(current + sum)
+                    : unchecked((int)current + sum);
+                result.SetWholeParameter(type, total);
+            }
+            return result;
+        }
 
         public BaseData GetBonusData(UnitData a)
         {
-            var result = new BaseData();
-            if (unitId < 200000)
-            {
-                for (int i = 0; i < 6; i++)
-                {
-                    if (a.equipLevel[i] >= 0)
-                    {
-                        int key = ((a.rank <= rankData.rankEquipments.Count) ? rankData.rankEquipments[a.rank - 1][i] : 999999);
-                        if (MainManager.Instance.EquipmentDic.TryGetValue(key, out var value))
-                        {
-                            result += value.GetEquipmentData(a.equipLevel[i]);
-                        }
-                    }
-                }
-            }
+            var result = CalcEquipParameter(a);
             if (a.love >= 0 && unitId <= 200000)
             {
                 foreach (int id0 in MainManager.Instance.UnitStoryEffectDic[unitId])
@@ -114,20 +140,36 @@ namespace PCRCaculator
                     }
                 }
             }
-            if (a.uniqueEqLv > 0 && unitId <= 200000 && MainManager.Instance.UniqueEquipmentDataDic.TryGetValue(a.unitId, out var value3))
-            {
-                result += BaseData.CeilToInt(value3.CalcUniqueValue(a.uniqueEqLv));
-            }
-            if (a.uniqueEq2Lv >= 0 && unitId <= 200000 && MainManager.Instance.UniqueEquipment2DataDic.TryGetValue(a.unitId, out var value4))
-            {
-                result += BaseData.CeilToInt(value4.CalcUniqueValue(a.uniqueEq2Lv));
-            }
-
             return result;
         }
 
+        private double[] CalcNormalEquipParameter(UnitData unit)
+        {
+            var totals = new double[17];
+            if (unitId >= 200000) return totals;
+            for (int i = 0; i < 6; i++)
+            {
+                if (unit.equipLevel[i] < 0) continue;
+                int id = unit.rank <= rankData.rankEquipments.Count ? rankData.rankEquipments[unit.rank - 1][i] : 999999;
+                if (MainManager.Instance.EquipmentDic.TryGetValue(id, out var equipment))
+                    equipment.AddEquipmentValues(totals, unit.equipLevel[i]);
+            }
+            return totals;
+        }
+
+        private BaseData CalcEquipParameter(UnitData unit)
+        {
+            var totals = CalcNormalEquipParameter(unit);
+            SQL.unique_equip_enhance_rate[] first = null, second = null;
+            if (unitId <= 200000 && unit.uniqueEqLv > 0)
+                MainManager.Instance.UniqueEquipmentDataDic.TryGetValue(unit.unitId, out first);
+            if (unitId <= 200000 && unit.uniqueEq2Lv >= 0)
+                MainManager.Instance.UniqueEquipment2DataDic.TryGetValue(unit.unitId, out second);
+            return totals.CalcEquipParameter(first, unit.uniqueEqLv, second, unit.uniqueEq2Lv, unit.uniqueEqPlus);
+        }
+
         public UnitRarityData() { }
-        public UnitRarityData(int id, List<BaseData> d1, List<double[]> d2, UnitRankData unitRankData, UnitDetailData detailData, UnitSkillData skillData)
+        public UnitRarityData(int id, List<double[]> d1, List<double[]> d2, UnitRankData unitRankData, UnitDetailData detailData, UnitSkillData skillData)
         {
             unitId = id;
             raritydatas = d1;
@@ -190,7 +232,7 @@ namespace PCRCaculator
         /// <param name="a">玩家可更改的数据</param>
         /// <param name="usedic_save">使用的数据集，默认用当前数据集，选是用最近的存档数据</param>
         /// <returns>全部详细数据</returns>
-        private BaseData CalcBaseParameters(int rarity, int level, int rank, BaseData bonus)
+        private BaseData CalcBaseParameters(int rarity, int level, int rank, double[] bonus)
         {
             var initial = raritydatas[rarity - 1];
             var growth = ratitydatas_rate[rarity - 1];
@@ -199,19 +241,22 @@ namespace PCRCaculator
             for (int i = 0; i < result.dataint.Length; i++)
             {
                 var type = (eParamType)(i + 1);
-                double value = initial.dataint[i] / 100d + level * growth[i]
-                    + (promotion?.dataint[i] ?? 0) / 100d;
+                double value = initial[i] + level * growth[i];
+                if (promotion != null)
+                    value += (float)promotion[i];
                 if (type >= eParamType.HP && type <= eParamType.PHYSICAL_CRITICAL)
                     value += rank * growth[i];
-                value += (bonus?.dataint[i] ?? 0) / 100d;
-                long whole = (long)value;
-                if (Elements.BattleUtil.LessThanOrApproximately(whole + 0.5, value)) whole++;
-                result.SetWholeParameter(type, whole);
+                if (bonus != null)
+                    value += (double)(decimal)(float)bonus[i];
+                result.SetWholeParameter(type, UnitUtility.round(value));
             }
             return result;
         }
 
         public BaseData GetBaseData(UnitData a, bool usedic_save = false, bool jjc_otherside = false)
+            => GetBattleBaseData(a, 0, usedic_save, jjc_otherside);
+
+        internal BaseData GetBattleBaseData(UnitData a, int levelBonus, bool usedic_save = false, bool jjc_otherside = false)
         {
             try
             {
@@ -231,43 +276,10 @@ namespace PCRCaculator
                 }
 
                 MainManager.Instance.Rbs.TryGetValue(a.unitId, out var bonuses);
-                var rankBonus = bonuses != null && bonuses.TryGetValue(a.rank, out var row) ? row.GetBaseData() : null;
-                BaseData result = CalcBaseParameters(a.rarity, a.level, a.rank, rankBonus);
+                var rankBonus = bonuses != null && bonuses.TryGetValue(a.rank, out var row) ? row.GetRawValues() : null;
+                BaseData result = CalcBaseParameters(a.rarity, unchecked(a.level + levelBonus), a.rank, rankBonus);
+                result += CalcEquipParameter(a);
                 BaseData d1 = new BaseData();
-                if (unitId < 200000)
-                {
-                    for (int i = 0; i < 6; i++)//计算装备属性
-                    {
-                        if (a.equipLevel[i] < 0)
-                        {
-                            continue;
-                        }
-                        int rankid = a.rank <= rankData.rankEquipments.Count ? rankData.rankEquipments[a.rank - 1][i] : 999999;
-                        if (MainManager.Instance.EquipmentDic.TryGetValue(rankid, out var equipmentData))
-                        {
-                            d1 += equipmentData.GetEquipmentData(a.equipLevel[i]);
-                        }
-                    }
-                }
-                //计算专武加成
-                if (a.uniqueEqLv > 0 && unitId <= 200000)
-                {
-                    if (MainManager.Instance.UniqueEquipmentDataDic.TryGetValue(a.unitId, out var equipmentData))
-                    {
-                        d1 += BaseData.CeilToInt(equipmentData.CalcUniqueValue(a.uniqueEqLv));
-                    }
-                }
-                //计算专武2加成
-                if (a.uniqueEq2Lv >= 0 && unitId <= 200000)
-                {
-                    if (MainManager.Instance.UniqueEquipment2DataDic.TryGetValue(a.unitId, out var equipmentData))
-                    {
-                        d1 += BaseData.CeilToInt(equipmentData.CalcUniqueValue(a.uniqueEq2Lv));
-                    }
-                }
-
-                result += BaseData.Round(d1);
-                d1 = new BaseData();
 
                 //计算羁绊加成
                 if (a.love >= 0 && unitId <= 200000)
@@ -301,26 +313,32 @@ namespace PCRCaculator
                 }
 
                 result += BaseData.Round(d1);
+                result = AddHighRarityParameters(result, a, false);
 
-
-                var exParam = new BaseData();
+                var exBonus = new int[17];
                 for (int slot = 0; slot < 3; ++slot)
                 {
                     if (a.exEquip[slot] == 0) continue;
                     var equip = MainManager.Instance.UnitExEquips[a.unitId][slot][a.exEquip[slot]];
                     var def = equip.GetDefaultBaseData();
-                    var max = equip.GetMaxBaseData();
-                    var levelRatio = equip.levelMax > 0 ? (double)a.exEquipLevel[slot] / equip.levelMax : 0.0;
-                    var types = equip.status.Keys.ToArray();
+                    bool isFiveStar = equip.rarity == 5;
+                    SQL.ex_equip_5_exceed_limit_status exceed = null;
+                    if (isFiveStar) equip.exceedStatus?.TryGetValue(a.ExceedRank(slot), out exceed);
+                    var max = isFiveStar ? null : equip.GetMaxBaseData();
+                    double levelRatio = isFiveStar ? 0d : equip.GetEnhanceRatio(a.exEquipLevel[slot]);
                     int[] subs = null;
-                    a.exEquipSubs?.TryGetValue(slot, out subs);
+                    if (isFiveStar) a.exEquipSubs?.TryGetValue(slot, out subs);
+                    var types = subs == null ? null : equip.status.Keys.ToArray();
 
-                    for (int j = 0; j < exParam.dataint.Length; ++j)
+                    for (int j = 0; j < exBonus.Length; ++j)
                     {
                         var type = (eParamType)(j + 1);
-                        var initialValue = def.dataint[j] / 100.0;
-                        var maxValue = max.dataint[j] / 100.0;
-                        long value = (long)Math.Ceiling(initialValue + (maxValue - initialValue) * levelRatio);
+                        int value = exceed?.GetValue(j + 1) ?? (int)def.GetTruncatedParameter(type);
+                        if (!isFiveStar)
+                        {
+                            int maxValue = (int)max.GetTruncatedParameter(type);
+                            value = Elements.BattleUtil.TruncateToInt32(Math.Ceiling(levelRatio * unchecked(maxValue - value) + value));
+                        }
                         for (int k = 0; subs != null && k < 8 && k + 1 < subs.Length; k += 2)
                         {
                             int statusIndex = subs[k];
@@ -328,23 +346,38 @@ namespace PCRCaculator
                             if (statusIndex >= 0 && statusIndex < types.Length && types[statusIndex] == type &&
                                 statusLevel >= 0 && statusLevel < equip.status[type].Length)
                             {
-                                value += equip.status[type][statusLevel];
+                                value = unchecked(value + equip.status[type][statusLevel]);
                             }
                         }
 
                         // Combine this slot's rates before rounding its contribution.
-                        long bonus = ExtraEquipDefine.IsRateParam(type)
-                            ? BaseData.DivideRoundingUp(result.dataint[j] * value, 1_000_000)
-                            : value;
-                        exParam.dataint[j] += bonus * 100;
+                        int bonus = value;
+                        if (ExtraEquipDefine.IsRateParam(type))
+                        {
+                            long status = result.GetTruncatedParameter(type);
+                            if (type != eParamType.HP) status = unchecked((int)status);
+                            long product = unchecked(status * value);
+                            bonus = Elements.BattleUtil.TruncateToInt32(Math.Ceiling((double)product / 10000.0));
+                        }
+                        // 国服用 Int32 累加三个槽位。
+                        exBonus[j] = unchecked(exBonus[j] + bonus);
                     }
                 }
-                return result + exParam;
+                for (int j = 0; j < exBonus.Length; ++j)
+                {
+                    var type = (eParamType)(j + 1);
+                    long current = result.GetTruncatedParameter(type);
+                    long total = type == eParamType.HP
+                        ? Math.Max(unchecked(current + exBonus[j]), 0L)
+                        : Math.Max(unchecked((int)current + exBonus[j]), 0);
+                    result.SetWholeParameter(type, total);
+                }
+                return result;
             }
 #if UNITY_EDITOR
             catch(NotImplementedException e)
 #else
-            catch (Exception e)
+            catch (Exception e) when (!(e is SQL.ExEquipmentLevelOutOfRangeException))
 #endif
             {
                 Debug.LogError("加载角色" + a.unitId + "时发生错误：" + e);
@@ -357,9 +390,9 @@ namespace PCRCaculator
         /// </summary>
         /// <param name="a">基础数据</param>
         /// <returns>战斗力</returns>
-        public float GetPowerValue(UnitData a, bool usedic_save = false, bool jjc_otherside = false)
+        public int GetPowerValue(UnitData a, bool usedic_save = false, bool jjc_otherside = false)
         {
-            return GetBaseData(a, usedic_save, jjc_otherside).GetPowerValue(a);
+            return GetBaseData(a, usedic_save, jjc_otherside).GetPowerValue(a, GetSkillList(a));
         }
         public int[] GetRankEquipments(int rank)
         {
@@ -371,7 +404,16 @@ namespace PCRCaculator
         }
         public int[] GetSkillList(UnitData a)
         {
-            return skillData.GetSkillList(a);
+            var data = GetSkillData(a?.rarity ?? 0);
+            var skills = data.GetSkillList(a);
+            if (data == conversionSkillData)
+            {
+                skills[0] = data.UB_ev;
+                skills[1] = a.uniqueEqPlus ? data.skill_1_rev : data.skill_1_ev;
+                skills[2] = a.uniqueEq2Lv >= 0 ? data.skill_2_ev : data.skill_2;
+                skills[3] = data.EXskill_ev;
+            }
+            return skills;
         }
         public int[] GetFullSkillList()
         {
@@ -415,46 +457,41 @@ namespace PCRCaculator
         }
         public BaseData GetBattleValuesApplyedEX(UnitData a, bool jjc_otherside = false)
         {
-            BaseData b = GetBaseData(a, false, jjc_otherside);
-            int[] exSkillActionList = MainManager.Instance.SkillDataDic[skillData.GetSkillList(a)[3]].skillactions;
-            foreach (int exActionId in exSkillActionList)
-            {
-                if (exActionId > 1000)
-                {
-                    b += MainManager.Instance.SkillActionDic[exActionId].GetEXSkillApplyedValue(a.skillLevel[3]);
-                }
-            }
-            return b;
+            var panel = GetBaseData(a, false, jjc_otherside);
+            return panel + GetEXSkillBonus(a, GetSkillList(a)[3], panel, jjc_otherside);
         }
+
         public BaseData GetEXSkillValue(UnitData a, bool jjc_otherside = false)
-        {
-            BaseData b = new BaseData();
-            var exskill = skillData.GetSkillList(a)[3];
-            if (exskill == 0) return b;
-            int[] exSkillActionList = MainManager.Instance.SkillDataDic[exskill].skillactions;
-            foreach (int exActionId in exSkillActionList)
-            {
-                if (exActionId > 1000)
-                {
-                    b += MainManager.Instance.SkillActionDic[exActionId].GetEXSkillApplyedValue(a.skillLevel[3]);
-                }
-            }
-            return b;
+            => GetEXSkillBonus(a, GetSkillList(a)[3], null, jjc_otherside);
 
-        }
         public BaseData GetEXSkillValueNoEv(UnitData a, bool jjc_otherside = false)
-        {
-            BaseData b = new BaseData();
-            int[] exSkillActionList = MainManager.Instance.SkillDataDic[skillData.EXskill].skillactions;
-            foreach (int exActionId in exSkillActionList)
-            {
-                if (exActionId > 1000)
-                {
-                    b += MainManager.Instance.SkillActionDic[exActionId].GetEXSkillApplyedValue(a.skillLevel[3]);
-                }
-            }
-            return b;
+            => GetEXSkillBonus(a, GetSkillData(a.rarity).EXskill, null, jjc_otherside);
 
+        private BaseData GetEXSkillBonus(UnitData unit, int skillId, BaseData panel, bool otherSide)
+        {
+            var result = new BaseData();
+            if (skillId == 0 || unit.rank < 7 || unit.skillLevel[3] == 0) return result;
+
+            var passives = new Dictionary<eParamType, PassiveActionValue>();
+            foreach (int id in MainManager.Instance.SkillDataDic[skillId].skillactions)
+            {
+                if (id == 0 || !MainManager.Instance.SkillActionDic.TryGetValue(id, out var action)
+                    || action.type != 90 || action.target_assigment != (int)UnitCtrl.ePassiveSideType.OWNER)
+                    continue;
+                UnitCtrl.appendPassiveSkill(passives, new MasterSkillAction.SkillAction(action), unit.skillLevel[3]);
+            }
+
+            if (passives.Count == 0) return result;
+            panel ??= GetBaseData(unit, false, otherSide);
+            foreach (var pair in passives)
+            {
+                if (pair.Key < eParamType.HP || pair.Key > eParamType.ACCURACY) continue;
+                long start = panel.GetRoundedParameter(pair.Key);
+                var bonus = pair.Value;
+                long total = Elements.BattleUtil.DoubleToLong(Math.Ceiling(start * (bonus.Percentage + 100.0) / 100.0 + bonus.Value));
+                result.SetWholeParameter(pair.Key, total - start);
+            }
+            return result;
         }
 
         public void OverrideWith(UnitRarityData other)
@@ -462,9 +499,10 @@ namespace PCRCaculator
             unitName = other.unitName;
             detailData = other.detailData;
             skillData = other.skillData;
+            conversionSkillData = other.conversionSkillData;
             while (rankData.datas.Count < other.rankData.datas.Count)
             {
-                rankData.datas.Add(new BaseData());
+                rankData.datas.Add(new double[17]);
                 Debug.LogWarning($"rankData.datas length increased to {rankData.datas.Count}.");
             }
             for (int i = 0; i < other.rankData.datas.Count; ++i)
@@ -489,9 +527,9 @@ namespace PCRCaculator
         public override string ToString()
         {
             List<string> s1 = new List<string>();
-            foreach (BaseData a in raritydatas)
+            foreach (var initial in raritydatas)
             {
-                s1.Add(a.ToString());
+                s1.Add(JsonConvert.SerializeObject(initial));
             }
             List<string> s2 = new List<string>();
             foreach (var growth in ratitydatas_rate)
@@ -544,31 +582,13 @@ namespace PCRCaculator
 
             BaseData result = CalcBaseParameters(a.rarity, a.level, rank, null);
             BaseData d1;
-            if (unitId < 200000 && (!MainManager.Instance.Rbs.ContainsKey(unitId) || !MainManager.Instance.Rbs[unitId].ContainsKey(rank)))
+            if (unitId < 200000 && (!MainManager.Instance.Rbs.ContainsKey(unitId) || !MainManager.Instance.Rbs[unitId].ContainsKey(a.rank)))
             {
-                d1 = new BaseData();
-
-                for (int i = 0; i < 6; i++)//计算装备属性
-                {
-                    if (a.equipLevel[i] < 0)
-                    {
-                        continue;
-                    }
-                    int rankid = rank <= rankData.rankEquipments.Count ? rankData.rankEquipments[rank - 1][i] : 999999;
-                    if (MainManager.Instance.EquipmentDic.TryGetValue(rankid, out var equipmentData))
-                    {
-                        d1 += equipmentData.GetEquipmentData(a.equipLevel[i]);
-                    }
-                }
-
-                result += BaseData.Round(d1);
+                d1 = CalcNormalEquipParameter(a).CalcEquipParameter(null, 0, null, 0);
+                result += d1;
             }
 
-            d1 = new BaseData();
-
-            result += BaseData.Round(d1);
-
-            return result;
+            return AddHighRarityParameters(result, a, true);
         }
     }
     /// <summary>
@@ -596,6 +616,8 @@ namespace PCRCaculator
         public int[] equipLevel = new int[6] { -1, -1, -1, -1, -1, -1 };//装备等级，-1-未装备，0~5表示强化等级
         public int[] skillLevel = new int[4] { 0, 0, 0, 1 };//技能等级，0123对应UB/技能1/技能2/EX技能
         public Dictionary<int, int> playLoveDic = new Dictionary<int, int>();
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public Calc.Unlock6Item unlock_rarity_6_item;
         public int uniqueEqLv;//专武等级
         public int uniqueEq2Lv = -1;//专武2等级
         public int connectRank;
@@ -604,6 +626,9 @@ namespace PCRCaculator
         public bool uniqueEq2Plus = false; // SP+
         public int[] exEquip = new int[] { 0, 0, 0 };
         public int[] exEquipLevel = new int[] { 0, 0, 0 };
+        public int[] exEquipExceedRank = new int[3];
+        public int ExceedRank(int slot) => exEquipExceedRank != null && slot >= 0 && slot < exEquipExceedRank.Length
+            ? Math.Max(0, Math.Min(5, exEquipExceedRank[slot])) : 0;
         public Dictionary<int, int[]> exEquipSubs = new Dictionary<int, int[]>        
         {
             { 0, new int[] { 0, 0, 0, 0, 0, 0, 0, 0 } },
@@ -765,8 +790,7 @@ namespace PCRCaculator
                 && MainManager.Instance.JudgeWeatherAllowUniqueEq(unitId)
                 && uniqueEqLv > 0
                 && MainManager.Instance.UnitRarityDic.TryGetValue(unitId, out var unitRarityData)
-                && unitRarityData.skillData != null
-                && unitRarityData.skillData.skill_1_rev > 0;
+                && unitRarityData.GetSkillData(rarity)?.skill_1_rev > 0;
         }
 
         /*
@@ -779,7 +803,14 @@ namespace PCRCaculator
                 PlayerSetting playerSetting = MainManager.Instance.PlayerSetting;
                 connectRankLimit = GetConnectRankLimit();
                 connectRank = connectRankLimit;
-                int playerLevel = MainManager.Instance.GetLevelMax(battle_mode, connectRank);
+                // Automatic training follows released bonuses. Manual input still uses the editor's limits.
+                var ranks = ConnectRankTempData.Instance;
+                int bonusLevel = ranks.GetConnectRankBonusLevel(connectRank);
+                var bonuses = bonusLevel > 0 ? ranks.CreateRankBonusDictionary(bonusLevel) : null;
+                int playerLevel = MainManager.Instance.GetLevelMax(battle_mode);
+                if ((battle_mode != 0 || playerSetting.enableGuildLevelBonus) && bonuses != null &&
+                    bonuses.TryGetValue(ConnectRankDefine.eBonusType.UNIT_LEVEL_LIMIT_EXCEED, out var cap))
+                    playerLevel = unchecked(playerLevel + Convert.ToInt32(cap.PrimaryValue));
                 level = playerLevel;
                 skillLevel[0] = playerLevel;
                 skillLevel[1] = playerLevel;
@@ -806,8 +837,13 @@ namespace PCRCaculator
 
                 uniqueEqLv = MainManager.Instance.JudgeWeatherAllowUniqueEq(unitId) ? playerSetting.maxUniqueEqLv : -1;
                 uniqueEq2Lv = MainManager.Instance.JudgeWeatherAllowUniqueEq2(unitId) ? 5 : -1;
-                uniqueEqPlus = CanEquipUniqueEqPlus();
+                uniqueEqPlus = rank >= 7 && rarity >= 5 && uniqueEqLv > 0 &&
+                    uniqueEqLv >= MainManager.Instance.UniqueEqLevelLimit &&
+                    un.GetSkillData(rarity)?.skill_1_rev > 0 &&
+                    bonuses != null && bonuses.ContainsKey(ConnectRankDefine.eBonusType.UNLOCK_EX_UNIQUE_EQUIPMENT_1) &&
+                    ConnectRankTempData.IsExUniqueEquipment1Released(unitId);
                 MainManager.Instance.UnitExEquips.TryGetValue(unitId, out var temp);
+                if (ex_equip_full) exEquipExceedRank = new int[3];
                 //会战ex装备
                 if (battle_mode == 0 && ex_equip_full)
                 {
@@ -852,7 +888,9 @@ namespace PCRCaculator
                         for (int i = 0; i < 3; i++)
                         {
                             exEquip[i] = equipSource[i];
-                            exEquipLevel[i] = exEquip[i] != 0 ? (exEquip[i] == 4106402 ? 3 : 5) : 0;
+                            var selected = exEquip[i] == 0 ? null : temp[i][exEquip[i]];
+                            exEquipLevel[i] = selected?.levelMax ?? 0;
+                            exEquipExceedRank[i] = selected?.exceedStatus != null ? selected.SliderMax : 0;
                             //彩装
                             if (exEquip[i] / 100 % 10 == 5)
                             {
@@ -900,7 +938,9 @@ namespace PCRCaculator
                                 .FirstOrDefault();
 
                             exEquip[i] = validEquip.Value != null ? validEquip.Key : 0;
-                            exEquipLevel[i] = exEquip[i] != 0 ? (exEquip[i] == 4106402 ? 3 : 5) : 0;
+                            var selected = exEquip[i] == 0 ? null : temp[i][exEquip[i]];
+                            exEquipLevel[i] = selected?.levelMax ?? 0;
+                            exEquipExceedRank[i] = selected?.exceedStatus != null ? selected.SliderMax : 0;
                         }
                     }
                 }
@@ -928,7 +968,14 @@ namespace PCRCaculator
         /// <returns></returns>
         public UnitData Copy()
         {
-            return new UnitData(unitId, level, rarity, love, rank, equipLevel, skillLevel, playLoveDic, uniqueEqLv, uniqueEq2Lv, uniqueEqPlus, uniqueEq2Plus, connectRank, connectRankLimit);
+            return new UnitData(unitId, level, rarity, love, rank, equipLevel, skillLevel, playLoveDic, uniqueEqLv, uniqueEq2Lv, uniqueEqPlus, uniqueEq2Plus, connectRank, connectRankLimit)
+            {
+                exEquip = this.exEquip?.ToArray(),
+                exEquipLevel = this.exEquipLevel?.ToArray(),
+                exEquipExceedRank = new[] { ExceedRank(0), ExceedRank(1), ExceedRank(2) },
+                exEquipSubs = this.exEquipSubs?.ToDictionary(kv => kv.Key, kv => kv.Value?.ToArray()),
+                unlock_rarity_6_item = unlock_rarity_6_item?.Clone()
+            };
         }
 
         public UnitData Clone()
@@ -943,6 +990,7 @@ namespace PCRCaculator
                 equipLevel = this.equipLevel?.ToArray(),
                 skillLevel = this.skillLevel?.ToArray(),
                 playLoveDic = this.playLoveDic != null ? new Dictionary<int, int>(this.playLoveDic) : null,
+                unlock_rarity_6_item = this.unlock_rarity_6_item?.Clone(),
                 uniqueEqLv = this.uniqueEqLv,
                 uniqueEq2Lv = this.uniqueEq2Lv,
                 connectRank = this.connectRank,
@@ -951,6 +999,7 @@ namespace PCRCaculator
                 uniqueEq2Plus = this.uniqueEq2Plus,
                 exEquip = this.exEquip?.ToArray(),
                 exEquipLevel = this.exEquipLevel?.ToArray(),
+                exEquipExceedRank = new[] { ExceedRank(0), ExceedRank(1), ExceedRank(2) },
                 exEquipSubs = this.exEquipSubs?.ToDictionary(kv => kv.Key, kv => kv.Value?.ToArray()),
                 name = this.name,
                 _prefabId = this._prefabId
@@ -1093,7 +1142,7 @@ namespace PCRCaculator
                 int currentLevel = exEquipLevel[i];
                 string exEquipStr = currentEquip.ToString();
                 string value = currentEquip == 0 ? "-" :
-                    (exEquipStr.Length >= 3 && exEquipStr[^3] == '5' ? $"R{currentLevel}" :
+                    (exEquipStr.Length >= 3 && exEquipStr[^3] == '5' ? $"R{ExceedRank(i)}" :
                     (exEquipStr.Length >= 3 && exEquipStr[^3] == '4' ? $"P{currentLevel}" :
                     (exEquipStr.Length >= 3 && exEquipStr[^3] == '3' ? $"G{currentLevel}" :
                     (exEquipStr.Length >= 3 && exEquipStr[^3] == '2' ? $"S{currentLevel}" : "-"))));
@@ -1178,6 +1227,12 @@ namespace PCRCaculator
                 hashCode = (hashCode * 397) ^ skillLevel[1];
                 hashCode = (hashCode * 397) ^ skillLevel[2];
                 hashCode = (hashCode * 397) ^ skillLevel[3];
+                if (rarity == 5 && unlock_rarity_6_item != null)
+                {
+                    hashCode = (hashCode * 397) ^ unlock_rarity_6_item.slot_1;
+                    hashCode = (hashCode * 397) ^ unlock_rarity_6_item.slot_2;
+                    hashCode = (hashCode * 397) ^ unlock_rarity_6_item.slot_3;
+                }
                 hashCode = (hashCode * 397) ^ uniqueEqLv;
                 hashCode = (hashCode * 397) ^ uniqueEq2Lv;
                 hashCode = (hashCode * 397) ^ connectRank;
@@ -1190,6 +1245,7 @@ namespace PCRCaculator
                 hashCode = (hashCode * 397) ^ exEquipLevel[0];
                 hashCode = (hashCode * 397) ^ exEquipLevel[1];
                 hashCode = (hashCode * 397) ^ exEquipLevel[2];
+                for (int slot = 0; slot < 3; ++slot) hashCode = (hashCode * 397) ^ ExceedRank(slot);
                 foreach (var unit in playLoveDic.Keys.OrderBy(x => x))
                     hashCode = (hashCode * 397) ^ playLoveDic[unit];
                 return hashCode;
@@ -1268,10 +1324,10 @@ namespace PCRCaculator
     public class UnitRankData
     {
         public List<int[]> rankEquipments = new List<int[]>();
-        public List<BaseData> datas = new List<BaseData>();
+        public List<double[]> datas = new List<double[]>();
 
         public UnitRankData() { }
-        public UnitRankData(List<int[]> eq, List<BaseData> datas)
+        public UnitRankData(List<int[]> eq, List<double[]> datas)
         {
             rankEquipments = eq;
             this.datas = datas;
@@ -1281,18 +1337,18 @@ namespace PCRCaculator
             string[] data0 = data.Split('%');
             rankEquipments = JsonConvert.DeserializeObject<List<int[]>>(data0[0]);
             List<string> datastr = JsonConvert.DeserializeObject<List<string>>(data0[1]);
-            datas = new List<BaseData>();
+            datas = new List<double[]>();
             foreach (string s in datastr)
             {
-                datas.Add(new BaseData(s));
+                datas.Add(JsonConvert.DeserializeObject<double[]>(s));
             }
         }
         public override string ToString()
         {
             List<string> de = new List<string>();
-            foreach (BaseData b in datas)
+            foreach (var promotion in datas)
             {
-                de.Add(b.ToString());
+                de.Add(JsonConvert.SerializeObject(promotion));
             }
             return JsonConvert.SerializeObject(rankEquipments) + "%" + JsonConvert.SerializeObject(de);
         }
@@ -1410,25 +1466,31 @@ namespace PCRCaculator
 
             if (rarity >= 5) { skills[3] = EXskill_ev; }
             if (rarity == 6 && UB_ev != 0) { skills[0] = UB_ev; }
-            if (isUnitEquipPlus)
+            if (isUnitEquipPlus && skill_1_rev != 0)
             {
-                skills[1] = skill_1_ev == 0 ? skills[1] : skill_1_ev;
+                skills[1] = skill_1_rev;
             }
             else if (isUnitEquip)
             {
                 skills[1] = skill_1_ev == 0 ? skills[1] : skill_1_ev;
             }
-            if (isUnitEquip2Plus)
-            {
-                skills[2] = skill_2_ev == 0 ? skills[2] : skill_2_ev;
-            }
-            else if (isUnitEquip2)
+            if (isUnitEquip2)
             {
                 skills[2] = skill_2_ev == 0 ? skills[2] : skill_2_ev;
             }
 
-            if (SPskill_1 > 0) skills.Add(SPskill_1);
-            if (SPskill_2 > 0) skills.Add(SPskill_2);
+            int sp1 = SPskill_1;
+            if (SPskill_1_rev != 0 && skill_1_rev != 0 && isUnitEquipPlus && unitData.skillLevel[1] != 0)
+                sp1 = SPskill_1_rev;
+            else if (SPskill_1_ev != 0 && skill_1_ev != 0 && isUnitEquip && unitData.skillLevel[1] != 0)
+                sp1 = SPskill_1_ev;
+            int sp2 = SPskill_2;
+            if (SPskill_2_rev != 0 && skill_2_rev != 0 && isUnitEquip2Plus && unitData.skillLevel[2] != 0)
+                sp2 = SPskill_2_rev;
+            else if (SPskill_2_ev != 0 && skill_2_ev != 0 && isUnitEquip2 && unitData.skillLevel[2] != 0)
+                sp2 = SPskill_2_ev;
+            if (sp1 > 0) skills.Add(sp1);
+            if (sp2 > 0) skills.Add(sp2);
 
             return skills.ToArray();
         }
@@ -1452,7 +1514,9 @@ namespace PCRCaculator
         public string name = "空技能";
         public int type;
         public int areawidth;
-        public float casttime;
+        public double casttime;
+        [JsonRequired] // 旧缓存缺少冷却时间，需要从技能表重建。
+        public double boss_ub_cool_time;
         public int[] skillactions = new int[20] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };//长度为20
         public int[] dependactions = new int[20] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };//长度为20
         public string describes = "";
@@ -1470,17 +1534,20 @@ namespace PCRCaculator
         /// <param name="ty"></param>
         /// <param name="area"></param>
         /// <param name="time"></param>
+        /// <param name="bossUbCoolTime">Boss UB 冷却秒数</param>
         /// <param name="actions">长度为20</param>
         /// <param name="deactions">长度为20</param>
         /// <param name="des"></param>
         /// <param name="ir">图标</param>
-        public SkillData(int id, string name, int ty, int area, float time, int[] actions, int[] deactions, string des, int ir)
+        public SkillData(int id, string name, int ty, int area, double time, double bossUbCoolTime,
+            int[] actions, int[] deactions, string des, int ir)
         {
             skillid = id;
             this.name = name;
             type = ty;
             areawidth = area;
             casttime = time;
+            boss_ub_cool_time = bossUbCoolTime;
             skillactions = actions;
             dependactions = deactions;
             describes = des;
@@ -1493,7 +1560,8 @@ namespace PCRCaculator
             name = data0[1];
             type = int.Parse(data0[2]);
             areawidth = int.Parse(data0[3]);
-            casttime = float.Parse(data0[4]);
+            casttime = double.Parse(data0[4]);
+            boss_ub_cool_time = data0.Length > 9 ? double.Parse(data0[9]) : 0d;
             skillactions = JsonConvert.DeserializeObject<int[]>(data0[5]);
             dependactions = JsonConvert.DeserializeObject<int[]>(data0[6]);
             describes = data0[7];
@@ -1543,13 +1611,13 @@ namespace PCRCaculator
 
         public override string ToString()
         {
-            string[] da = new string[9]
+            string[] da = new string[10]
             {
             skillid+"",name,
             type+"",areawidth+"",
-            casttime+"",JsonConvert.SerializeObject(skillactions),
+            casttime.ToString("R"),JsonConvert.SerializeObject(skillactions),
             JsonConvert.SerializeObject(dependactions),describes,
-            icon+""
+            icon+"",boss_ub_cool_time.ToString("R")
             };
             return string.Join("@", da);
         }
@@ -1899,44 +1967,6 @@ namespace PCRCaculator
             detailstr += ")</color>";
             return detailstr;*/
         }
-        /// <summary>
-        /// 获取被动技能加的数值
-        /// </summary>
-        /// <param name="skilllevel">技能等级</param>
-        /// <returns>对应数值</returns>
-        public BaseData GetEXSkillApplyedValue(int skilllevel)
-        {
-            BaseData b = new BaseData();
-            switch (details[0])
-            {
-                case 1:
-                    b.Hp += (float)(values[1] + values[2] * skilllevel);
-                    break;
-                case 2:
-                    b.Atk += (float)(values[1] + values[2] * skilllevel);
-                    break;
-                case 3:
-                    b.Def += (float)(values[1] + values[2] * skilllevel);
-                    break;
-                case 4:
-                    b.Magic_str += (float)(values[1] + values[2] * skilllevel);
-                    break;
-                case 5:
-                    b.Magic_def += (float)(values[1] + values[2] * skilllevel);
-                    break;
-                case 6:
-                    b.Physical_critical += (float)(values[1] + values[2] * skilllevel);
-                    break;
-                case 7:
-                    b.Magic_critical += (float)(values[1] + values[2] * skilllevel);
-                    break;
-                default:
-                    Debug.LogError("未设置类型为:" + details[0] + "的被动技能应用！");
-                    break;
-            }
-            return b;
-        }
-
         public void Override2With(SkillAction other)
         {
             other.description = description;
@@ -1972,11 +2002,11 @@ namespace PCRCaculator
         public int equipmentEnhancePoint;
         public int salePrice;
         public int requireLevel;
-        public BaseData data;
-        public BaseData data_rate;
+        public SQL.DbBaseData data;
+        public SQL.DbBaseData data_rate;
         public static EquipmentData EMPTYDATA { get => GetEmptyData(); }
         public EquipmentData() { }
-        public EquipmentData(int id, string name, int prolevel, BaseData data, BaseData data_rate)
+        public EquipmentData(int id, string name, int prolevel, SQL.DbBaseData data, SQL.DbBaseData data_rate)
         {
             equipment_id = id;
             equipment_name = name;
@@ -1995,11 +2025,11 @@ namespace PCRCaculator
             equipmentEnhancePoint = int.Parse(data0[5]);
             salePrice = int.Parse(data0[6]);
             requireLevel = int.Parse(data0[7]);
-            this.data = new BaseData(data0[8]);
-            data_rate = new BaseData(data0[9]);
+            this.data = JsonConvert.DeserializeObject<SQL.DbBaseData>(data0[8]);
+            data_rate = JsonConvert.DeserializeObject<SQL.DbBaseData>(data0[9]);
         }
         public EquipmentData(int equipment_id, string equipment_name, int promotion_level, string description, bool craftFlg,
-            int equipmentEnhancePoint, int salePrice, int requireLevel, BaseData data, BaseData data_rate)
+            int equipmentEnhancePoint, int salePrice, int requireLevel, SQL.DbBaseData data, SQL.DbBaseData data_rate)
         {
             this.equipment_id = equipment_id;
             this.equipment_name = equipment_name;
@@ -2014,7 +2044,7 @@ namespace PCRCaculator
         }
         public static EquipmentData GetEmptyData()
         {
-            return new EquipmentData(999999, "空", 1, "空", false, 0, 0, 1, new BaseData(), new BaseData());
+            return new EquipmentData(999999, "空", 1, "空", false, 0, 0, 1, new SQL.DbBaseData(), new SQL.DbBaseData());
         }
 
         /// <summary>
@@ -2032,17 +2062,23 @@ namespace PCRCaculator
         /// <returns></returns>
         public BaseData GetEquipmentData(int level)
         {
-            if (level >= GetMaxLevel())
-            {
-                return BaseData.CeilToInt(data + GetMaxLevel() * data_rate);
-            }
+            var totals = new double[17];
+            AddEquipmentValues(totals, Math.Min(level, GetMaxLevel()));
+            var result = new BaseData();
+            for (int i = 0; i < totals.Length; i++)
+                result.dataint[i] = (long)Math.Round(totals[i] * 100d);
+            return result;
+        }
 
-            if (level > 0)
+        internal void AddEquipmentValues(double[] totals, int level)
+        {
+            for (int i = 0; i < totals.Length; i++)
             {
-                return BaseData.CeilToInt(data + level * data_rate);
+                var type = (eParamType)(i + 1);
+                double baseValue = (double)(decimal)data.GetFloatValue(type);
+                double enhancement = data_rate == null ? 0d : (double)(decimal)data_rate.GetFloatValue(type) * level;
+                totals[i] += baseValue + Math.Ceiling(enhancement);
             }
-
-            return data;
         }
 
         public void Override2With(EquipmentData other)
@@ -2054,7 +2090,7 @@ namespace PCRCaculator
         public override string ToString()
         {
             string[] str = new string[10] { equipment_id + "", equipment_name, promotion_level + "",description,(craftFlg?"1":"0"),
-                equipmentEnhancePoint + "",salePrice + "",requireLevel + "", data.ToString(), data_rate.ToString() };
+                equipmentEnhancePoint + "",salePrice + "",requireLevel + "", JsonConvert.SerializeObject(data), JsonConvert.SerializeObject(data_rate) };
             return string.Join("-", str);
         }
 
@@ -2333,40 +2369,55 @@ namespace PCRCaculator
                 Enerey_reduce_rate,Accuracy
             };
         }
-        public float GetPowerValue(UnitData unit)// int[] skillLevel, int rarity,bool hasUneq)
+        // 国服 unit_status_coefficient，按 eParamType.HP 到 ACCURACY 的顺序。
+        private static readonly double[] powerCoefficients =
         {
-            int[] skillLevel = unit.skillLevel;
-            float pow = Mathf.RoundToInt(Hp) * 0.1f;
-            pow += Mathf.RoundToInt(Atk) + Mathf.RoundToInt(Magic_str);
-            pow += (Mathf.RoundToInt(Def) + Mathf.RoundToInt(Magic_def)) * 4.5f;
-            pow += (Physical_critical + Magic_critical) * 0.5f;
-            pow += (Dodge + Physical_penetrate + Magic_penetrate) * 6;
-            pow += Wave_hp_recovery * 0.1f;
-            pow += Wave_energy_recovery * 0.3f;
-            pow += Life_steal * 4.5f;
-            pow += Hp_recovery_rate;
-            pow += Energy_recovery_rate * 1.5f;
-            pow += Enerey_reduce_rate * 3;
-            pow += Accuracy * 2;
-            pow += (skillLevel[0] + skillLevel[1] + skillLevel[2] + skillLevel[3]) * 10;
-            if (unit.rarity >= 5)
-            {
-                pow += 150;
-            }
-            if (unit.uniqueEqLv > 0)
-            {
-                pow += skillLevel[1] * 2 + 100;
-            }
-            if (unit.uniqueEq2Lv >= 0)
-            {
-                pow += skillLevel[2] * 2 + 100;
-            }
-            if (unit.rarity >= 6)
-            {
-                pow += skillLevel[0] * 5 + 2000;
-            }
-            return pow;
+            0.1, 1, 4.5, 1, 4.5, 0.5, 0.5, 6, 4.5, 0.1, 0.3, 6, 6, 1.5, 1, 3, 2
+        };
 
+        public int GetPowerValue(UnitData unit, int[] skillIds)
+        {
+            double power = 0d;
+            for (int i = 0; i < powerCoefficients.Length; i++)
+                power += GetRoundedParameter((eParamType)(i + 1)) * powerCoefficients[i];
+
+            int[] levels = unit.skillLevel;
+            bool evolvedUb = SkillDefine.IsEvolutionSkill(skillIds[0]);
+            double skillPower = levels[0] * (evolvedUb ? 1.5d : 1d);
+            if (evolvedUb)
+                skillPower += 200;
+
+            for (int i = 1; i <= 2; i++)
+            {
+                var type = SkillDefine.CalcEvolutionSkillType(skillIds[i]);
+                if (type == SkillDefine.eSkillEvolutionType.NORMAL)
+                {
+                    skillPower += levels[i];
+                    continue;
+                }
+
+                bool spPlus = i == 1 && type == SkillDefine.eSkillEvolutionType.REVOLUTION;
+                skillPower += levels[i] * (spPlus ? 1.5d : 1.2d);
+                skillPower += spPlus ? 20 : 10;
+            }
+
+            skillPower += levels[3];
+            if (unit.rarity >= 5 && levels[3] > 0)
+                skillPower += 15;
+
+            // 当前模拟器输入中 FreeSkill 的等级总和恒为 0，无需累加。
+            power += skillPower * 10d;
+
+            if (unit.exEquip != null && MainManager.Instance?.UnitExEquips.TryGetValue(unit.unitId, out var slots) == true)
+            {
+                for (int i = 0; i < unit.exEquip.Length && i < slots.Length; i++)
+                {
+                    int id = unit.exEquip[i];
+                    if (id != 0 && slots[i].TryGetValue(id, out var equip))
+                        power += (double)equip.passive_skill_power;
+                }
+            }
+            return UnitUtility.round(Math.Pow(power, 1d));
         }
         public static BaseData operator +(BaseData a, BaseData b)
         {
@@ -2494,6 +2545,10 @@ namespace PCRCaculator
     [Serializable]
     public class PlayerSetting
     {
+        public Elements.BattleDefine.eDamageNumEnableType BattleSettingDamageNumEnableTypeNormal;
+        public Elements.BattleDefine.eDamageNumEnableType BattleSettingDamageNumEnableTypeUb;
+        public Elements.BattleDefine.eDamageNumSizeType BattleSettingDamageNumSizeType;
+        public Elements.BattleDefine.eDamageNumSizeType BattleSettingHealNumSizeType;
         public const int MinimumPlayerProcess = 10;
         public bool tpCalculationChanged = true;
         public bool exDivisionFixed = true;
@@ -2513,6 +2568,7 @@ namespace PCRCaculator
         public Dictionary<int, int> talentLevel = new();
         public Dictionary<int, int> talentSkill = new();
         public Dictionary<int, int> teamSkill = new();
+        public List<int> invasionRelicIds = new List<int>();
         public List<int> labyrinthRelicIds = new List<int>();
         public List<int> labyrinthEnhancedNodeIds = new List<int>();
         public int labyrinthAlphaRupee;

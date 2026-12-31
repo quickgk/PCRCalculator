@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using Cute;
 using Elements.Battle;
 using UnityEngine;
@@ -55,7 +56,7 @@ namespace Elements
 
 	public class SealBuffDebuffData // TypeDefIndex: 20474
 	{
-		private bool isEnable; // 0x54
+		private bool isEnable = true; // 0x54
 
 		public UnitCtrl Source { get; set; }
 		public UnitCtrl Target { get; set; }
@@ -135,19 +136,19 @@ namespace Elements
 		// RVA: 0x2817FEC Offset: 0x2817FEC VA: 0x2817FEC
 		private IEnumerator updateTimer()
 		{
-			// 基于Duration属性递减timer
-			timer = Duration;
-			
-			while (timer > 0 && isEnable && Target != null && !Target.IsDead)
+			while (timer < Duration && !Target.IdleOnly && !Target.IsDead)
 			{
-				timer -= Target.DeltaTimeForPause;
+				if (!isEnable)
+					yield break;
+
+				timer += Target.DeltaTimeForPause;
 				yield return null;
 			}
-			
-			// 时间到或目标死亡时，删除封印效果
+
 			if (isEnable)
 			{
 				DeleteValue();
+				ParentSealData.RemoveSealBuffDebuff(this);
 			}
 		}
 	}
@@ -166,6 +167,8 @@ namespace Elements
 
 		public bool DisplayCount { get; set; }
 
+		public bool NotifyStateIcon { get; set; } = true;
+
 		public int Max { get; set; }
 
 		private int currentSealId { get; set; }
@@ -181,6 +184,11 @@ namespace Elements
 		public Action<int, bool> OnAddAction { get; set; }
 		public Action<int, bool> OnRemoveAction { get; set; }
 
+		public void RemoveSealBuffDebuff(SealBuffDebuffData _data)
+		{
+			int key = SealBuffDebuffDataDictionary.First(pair => pair.Value == _data).Key;
+			SealBuffDebuffDataDictionary.Remove(key);
+		}
 
 		public void RemoveSeal(int _count, bool _isPassiveSeal)
 		{
@@ -224,12 +232,12 @@ namespace Elements
 				sealBuffDebuffData.UpdateValue(GetCurrentCount());
 			}
 			_target.SemanOnEventCallback?.Invoke(_target.UnitId, eSemanEvent.SEAL);
-			if (DisplayCount)
+			if (DisplayCount && NotifyStateIcon)
 			{
 				_target.OnChangeStateNum.Call(_target, _iconType, GetCurrentCount());
 
 			}
-			if (!BattleManager.Instance.skipping && _target.button != null)
+			if (NotifyStateIcon && !BattleManager.Instance.skipping && _target.button != null)
 			{
 				_target.button.SetSealIcons(_target, _iconType);
 				if (_target.button.battleBuffUIDic.TryGetValue(_iconType, out var val))
@@ -250,7 +258,7 @@ namespace Elements
 			{
 				_limitTime -= _target.DeltaTimeForPause;
 
-				if (_sealId == enableSealIdList[0] && _target.button != null && _target.button.battleBuffUIDic.TryGetValue(_iconType, out var val))
+				if (NotifyStateIcon && _sealId == enableSealIdList[0] && _target.button != null && _target.button.battleBuffUIDic.TryGetValue(_iconType, out var val))
 				{
 					val.timeCountSlider.value = 1f - Math.Clamp(_limitTime / total, 0f, 1f);
 				}
@@ -264,12 +272,12 @@ namespace Elements
 			{
 				sealBuffDebuffData.UpdateValue(GetCurrentCount());
 			}
-			if (DisplayCount)
+			if (DisplayCount && NotifyStateIcon)
 			{
 				_target.OnChangeStateNum.Call(_target, _iconType, GetCurrentCount());
 
 			}
-			if (!BattleManager.Instance.skipping && _target.button != null)
+			if (NotifyStateIcon && !BattleManager.Instance.skipping && _target.button != null)
 			{
 				_target.button.SetSealIcons(_target, _iconType);
 				if (_target.button.battleBuffUIDic.TryGetValue(_iconType, out var val))
@@ -283,7 +291,8 @@ namespace Elements
 				{
 					Effect.SetTimeToDie(value: true);
 				}
-				_target.OnChangeState.Call(_target, _iconType, ADIFIOLCOPN: false);
+				if (NotifyStateIcon)
+					_target.OnChangeState.Call(_target, _iconType, ADIFIOLCOPN: false);
 			}
 		}
 

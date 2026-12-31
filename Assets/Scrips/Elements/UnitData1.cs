@@ -39,6 +39,8 @@ namespace Elements
 
         public int ConnectRankLimit { get; set; }
 
+        public int GetConnectRankBonusLevel() => ConnectRankTempData.Instance.GetConnectRankBonusLevel(ConnectRank);
+
         public UnitParam UnitParam { get; private set; }
 
         public StatusParamShort BonusParam { get; private set; }
@@ -54,7 +56,7 @@ namespace Elements
         public int FavoriteFlag { get; private set; }
 
         //public UnlockRarity6Slot UnlockRarity6Item { get; private set; }
-        public UnitData(int id, DateTime getTime, int startRarety, int unitRarity, int battleRarity, int unitLevel, int unitExp, ePromotionLevel promotionLevel, List<SkillLevelInfo> unionBurst, List<SkillLevelInfo> mainSkill, List<SkillLevelInfo> exSkill, List<SkillLevelInfo> freeSkill ,int resistStatusId)
+        public UnitData(int id, DateTime getTime, int startRarety, int unitRarity, int battleRarity, int unitLevel, int unitExp, ePromotionLevel promotionLevel, List<SkillLevelInfo> unionBurst, List<SkillLevelInfo> mainSkill, List<SkillLevelInfo> exSkill, List<SkillLevelInfo> freeSkill, int resistStatusId, int resistVariationId)
         {
             Id = id;
             GetTime = getTime;
@@ -69,6 +71,7 @@ namespace Elements
             ExSkill = exSkill;
             FreeSkill = freeSkill;
             ResistStatusId = resistStatusId;
+            ResistVariationId = resistVariationId;
         }
 
         public void SetId(int _id) => Id = _id;

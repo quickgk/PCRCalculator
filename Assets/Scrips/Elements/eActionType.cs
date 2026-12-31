@@ -43,7 +43,7 @@ namespace Elements
         CHANGE_PATTERN = 22, //忽略，只有怪物有
         IF_FOR_CHILDREN = 23, //选择条件分支
         REVIVAL = 24, //忽略，只有怪有
-        CONTINUOUS_ATTACK = 25,//忽略，没有角色有这个技能
+        CONTINUOUS_ATTACK = 25,
         [Description("加法赋值")]
         GIVE_VALUE_AS_ADDITIVE = 26,
         [Description("乘法赋值")]
@@ -52,7 +52,7 @@ namespace Elements
         IF_FOR_ALL = 28,
         SEARCH_AREA_CHANGE = 29, //忽略，没有角色有这个技能
         DESTROY = 30, //只有中二有的即死
-        CONTINUOUS_ATTACK_NEARBY = 31, //忽略，没有角色有这个技能
+        CONTINUOUS_ATTACK_NEARBY = 31,
         [Description("生命偷取")]
         ENCHANT_LIFE_STEAL = 32, //只有妹法大招有这个技能
         ENCHANT_STRIKE_BACK = 33,//33
@@ -167,6 +167,7 @@ namespace Elements
         ENCHANT_UB_TRIGGER_SEAL = 133,
         FOLLOW_UP_DAMAGE = 134,
 
+        CHANGE_SKILL_DAMAGE_RATE = 135,
         EX_START_PASSIVE = 901,
         EX_CONDITION_PASSIVE = 902,
     }
