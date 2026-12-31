@@ -34,8 +34,11 @@
 	<ItemGroup>
 		<None Update="Models/Arena/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
 		<Content Update="Models/Arena/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+		<!-- The server reads StreamingAssets by path, including in single-file desktop builds. -->
 		<None Include="../Assets/StreamingAssets/**/*.*">
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+			<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+			<ExcludeFromSingleFile>true</ExcludeFromSingleFile>
 			<Link>Data/StreamingAssets/%(RecursiveDir)%(Filename)%(Extension)</Link>
 		</None>
 		<None Include="../Assets/Plugins/x64/sqlite3.dll">

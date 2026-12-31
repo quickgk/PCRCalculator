@@ -327,8 +327,10 @@ public static class BuildScript
         RunBuildProcess(RemoteSimulator.GetDotnetPath(), arguments, projectRoot);
         string executable = Path.Combine(outputPath, runtimeId.StartsWith("win-")
             ? "PCRCalculatorServer.exe" : "PCRCalculatorServer");
-        if (!File.Exists(executable) || !Directory.Exists(Path.Combine(outputPath, "Data", "StreamingAssets"))
-            || !File.Exists(Path.Combine(outputPath, "classdata.tpk")))
+        string rainbowPath = Path.Combine(outputPath, "Data", "StreamingAssets", "Datas", "rainbow.json");
+        if (!File.Exists(rainbowPath) || new FileInfo(rainbowPath).Length == 0)
+            throw new InvalidOperationException("Server publish is missing or has an empty rainbow.json: " + rainbowPath);
+        if (!File.Exists(executable) || !File.Exists(Path.Combine(outputPath, "classdata.tpk")))
             throw new InvalidOperationException("Server publish is missing its executable or required data: " + outputPath);
     }
 
