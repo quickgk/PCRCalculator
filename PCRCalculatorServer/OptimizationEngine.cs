@@ -134,7 +134,8 @@ namespace PCRCalculatorServer
 
     internal sealed class ServerOptimizationJob
     {
-        private const int MaxCacheEntries = 8192;
+        private const int PrefixCapacity = 8192;
+        private const int MaxPrefixChecks = 64;
         private const int SurrogateMinSamples = 32;
         private const int SkillSlotCount = 15;
         private static readonly long IdleTimeoutTicks = TimeSpan.FromSeconds(60).Ticks;
@@ -157,6 +158,8 @@ namespace PCRCalculatorServer
             internal List<int> UbCounts;
             internal List<int> SkillCounts;
             internal int[][] EffectivePrefix;
+            internal ulong SecondMask;
+            internal ulong SecondValues;
         }
 
         internal readonly string JobId = Guid.NewGuid().ToString("N");
@@ -164,7 +167,6 @@ namespace PCRCalculatorServer
         private readonly BattleSimulationRequest template;
         private readonly SemanOptimizationTarget effectiveTarget;
         private readonly int[] seeds;
-        private readonly bool useSequenceCache;
         private readonly List<List<int>> fixedPrefix;
         private readonly int popCap;
         private readonly int genStep;
@@ -174,8 +176,14 @@ namespace PCRCalculatorServer
 
         private readonly object stateLock = new();
         private readonly List<Individual> population = new();
-        private readonly Dictionary<string, CachedEval> exactCache = new();
-        private readonly Dictionary<string, List<CachedEval>> prefixBuckets = new();
+        private readonly Dictionary<string, int> populationSlots = new(StringComparer.Ordinal);
+        private readonly List<Individual> feasibleParents = new();
+        private readonly List<double> stageScores = new();
+        private bool populationViewDirty = true;
+        private OptimizationFifo<string, CachedEval> exactCache;
+        private SeedSimulationCache seedCache;
+        private readonly Dictionary<(int, int, int, int, int), LinkedList<CachedEval>> prefixBuckets = new();
+        private readonly Queue<(int, int, int, int, int)> prefixOrder = new();
         private readonly ConcurrentQueue<List<List<int>>> pendingSuffixQueue = new();
         private readonly ServerSurrogateModel surrogate = new();
         private readonly GuildSwitchTrajectorySearch trajectory;
@@ -215,7 +223,18 @@ namespace PCRCalculatorServer
             effectiveTarget = request.Target == SemanOptimizationTarget.ExpectedDamage
                 ? SemanOptimizationTarget.RealDamage : request.Target;
             seeds = request.Seeds != null && request.Seeds.Count > 0 ? request.Seeds.ToArray() : Array.Empty<int>();
-            useSequenceCache = seeds.Length > 0 || template.Settings?.UseFixedRandomSeed == true;
+
+            static int ReadCapacity(string name, int fallback, int maximum) =>
+                int.TryParse(Environment.GetEnvironmentVariable(name), out int value) && value >= 0
+                    ? Math.Min(value, maximum) : fallback;
+
+            int exactCapacity = ReadCapacity("PCRCALC_EXACT_CACHE_ENTRIES", 32768, 262144);
+            int seedCapacity = ReadCapacity("PCRCALC_SEED_CACHE_ENTRIES", 2048, 32768);
+            if (exactCapacity > 0 && (seeds.Length > 0 || template.Settings?.UseFixedRandomSeed == true))
+                exactCache = new(exactCapacity);
+            if (seeds.Length > 0 && seedCapacity > 0)
+                seedCache = new(seedCapacity, config.StrictSwitches);
+
             fixedPrefix = Enumerable.Range(0, 5)
                 .Select(i => request.FixedPrefix != null && i < request.FixedPrefix.Count && request.FixedPrefix[i] != null
                     ? new List<int>(request.FixedPrefix[i]) : new List<int>())
@@ -415,7 +434,18 @@ namespace PCRCalculatorServer
             }
             finally
             {
-                running = false;
+                lock (stateLock)
+                {
+                    // Completed jobs remain exportable, but no longer need simulation data.
+                    exactCache = null;
+                    seedCache = null;
+                    prefixBuckets.Clear();
+                    prefixOrder.Clear();
+                    populationSlots.Clear();
+                    feasibleParents.Clear();
+                    stageScores.Clear();
+                    running = false;
+                }
             }
         }
 
@@ -452,7 +482,7 @@ namespace PCRCalculatorServer
                     await EvaluateSuffixAsync(suffix, token).ConfigureAwait(false);
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
             }
             catch (Exception ex)
@@ -463,19 +493,21 @@ namespace PCRCalculatorServer
 
         private List<List<int>> ProposeNextSuffix()
         {
+            bool hasFeasible;
+            ServerSurrogateModel.Predictor predictor;
+            List<(List<List<int>> Suffix, ServerSurrogateModel.Prediction Pred)> candidates;
             lock (stateLock)
             {
                 if (population.Count < 4)
                     return config.StrictSwitches ? CreateStructuredExplorationSuffixLocked(null) : CreateRandomSuffixLocked();
 
-                var feasiblePool = config.StrictSwitches
-                    ? population.Where(p => p.Fitness.HasValue).ToList()
-                    : population;
-                bool hasFeasible = feasiblePool.Count > 0;
+                if (config.StrictSwitches) RefreshPopulationViewLocked();
+                var feasiblePool = config.StrictSwitches ? feasibleParents : population;
+                hasFeasible = feasiblePool.Count > 0;
                 bool useSurrogate = surrogate.IsReady(SurrogateMinSamples, config.StrictSwitches);
                 int trials = useSurrogate ? 12 : 1;
 
-                var candidates = new List<(List<List<int>> Suffix, ServerSurrogateModel.Prediction Pred)>(trials);
+                candidates = new(trials);
                 for (int t = 0; t < trials; t++)
                 {
                     List<List<int>> child;
@@ -502,11 +534,22 @@ namespace PCRCalculatorServer
                     if (!useSurrogate)
                         return child;
 
-                    var full = CombineFull(child);
-                    var pred = surrogate.Predict(full, config.StrictSwitches);
-                    candidates.Add((child, pred));
+                    candidates.Add((child, default));
                 }
+                predictor = surrogate.CapturePredictor();
+            }
 
+            // Children are private copies. One prediction batch sees a single fitted model,
+            // even when another worker observes a sample or publishes a refit meanwhile.
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var child = candidates[i].Suffix;
+                candidates[i] = (child, predictor.Predict(CombineFull(child), config.StrictSwitches));
+            }
+
+            // Tie breaking uses the shared RNG, still serialized with parent selection.
+            lock (stateLock)
+            {
                 if (config.StrictSwitches)
                 {
                     if (!hasFeasible)
@@ -544,16 +587,18 @@ namespace PCRCalculatorServer
         private async Task EvaluateSuffixAsync(List<List<int>> suffix, CancellationToken token)
         {
             var full = CombineFull(suffix);
-            var key = SequenceKey(full);
+            var key = exactCache != null || seedCache != null ? SequenceKey(full) : null;
 
-            CachedEval cached;
-            lock (stateLock)
+            if (exactCache != null)
             {
-                if (TryGetCachedLocked(key, full, out cached))
+                lock (stateLock)
                 {
-                    cacheHits++;
-                    RecordEvaluationLocked(suffix, full, cached.Fitness, cached.UbCounts, cached.SkillCounts, null);
-                    return;
+                    if (TryGetCachedLocked(key, full, out var cached))
+                    {
+                        cacheHits++;
+                        RecordEvaluationLocked(suffix, full, cached.Fitness, cached.UbCounts, cached.SkillCounts, null);
+                        return;
+                    }
                 }
             }
 
@@ -561,18 +606,15 @@ namespace PCRCalculatorServer
             BattleSimulationResponse[] fullRuns;
             if (!multiSeed)
             {
-                var req = BuildSemanRequest(full, seeds.Length == 1 ? (int?)seeds[0] : null);
-                fullRuns = await SimulateLimitedAsync(new[] { req }, token).ConfigureAwait(false);
+                var single = await SimulateSemanticAsync(key, full, seeds.Length == 1 ? seeds[0] : null, token).ConfigureAwait(false);
+                fullRuns = new[] { single };
                 token.ThrowIfCancellationRequested();
             }
             else
             {
                 // Stage 1: single-seed fast screening.
-                var req0 = BuildSemanRequest(full, seeds[0]);
-                var res0 = await SimulateLimitedAsync(new[] { req0 }, token).ConfigureAwait(false);
+                var run0 = await SimulateSemanticAsync(key, full, seeds[0], token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                var run0 = res0[0];
-                ValidateRunOrFail(run0);
                 var counts0 = run0.SemanUBNum.ToList();
                 var skills0 = ExtractSkillCounts(run0);
 
@@ -622,11 +664,8 @@ namespace PCRCalculatorServer
                 if (seeds.Length > 2)
                 {
                     // Stage 2: run second seed and intersect common switch windows across the first two seeds.
-                    var req1 = BuildSemanRequest(full, seeds[1]);
-                    var res1 = await SimulateLimitedAsync(new[] { req1 }, token).ConfigureAwait(false);
+                    var run1 = await SimulateSemanticAsync(key, full, seeds[1], token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
-                    var run1 = res1[0];
-                    ValidateRunOrFail(run1);
                     var twoRuns = new[] { run0, run1 };
                     var counts2 = MaxUbCounts(twoRuns);
                     var skills2 = MaxSkillCounts(twoRuns);
@@ -675,10 +714,10 @@ namespace PCRCalculatorServer
                     }
 
                     // Stage 3: run remaining seeds concurrently under simGate.
-                    var restReqs = new BattleSimulationRequest[seeds.Length - 2];
+                    var remaining = new Task<BattleSimulationResponse>[seeds.Length - 2];
                     for (int s = 2; s < seeds.Length; s++)
-                        restReqs[s - 2] = BuildSemanRequest(full, seeds[s]);
-                    var restRuns = await SimulateLimitedAsync(restReqs, token).ConfigureAwait(false);
+                        remaining[s - 2] = SimulateSemanticAsync(key, full, seeds[s], token);
+                    var restRuns = await Task.WhenAll(remaining).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     fullRuns = new BattleSimulationResponse[seeds.Length];
                     fullRuns[0] = run0;
@@ -687,15 +726,11 @@ namespace PCRCalculatorServer
                 }
                 else
                 {
-                    var req1 = BuildSemanRequest(full, seeds[1]);
-                    var res1 = await SimulateLimitedAsync(new[] { req1 }, token).ConfigureAwait(false);
+                    var run1 = await SimulateSemanticAsync(key, full, seeds[1], token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
-                    fullRuns = new[] { run0, res1[0] };
+                    fullRuns = new[] { run0, run1 };
                 }
             }
-
-            foreach (var r in fullRuns)
-                ValidateRunOrFail(r);
 
             var counts = MaxUbCounts(fullRuns);
             var skillCounts = MaxSkillCounts(fullRuns);
@@ -747,14 +782,6 @@ namespace PCRCalculatorServer
             }
         }
 
-        private void ValidateRunOrFail(BattleSimulationResponse run)
-        {
-            if (run == null || !run.Success)
-                throw new InvalidOperationException(run?.Message ?? "脱机模拟未返回结果。");
-            if (!run.OptimizationFitness.HasValue || run.SemanUBNum?.Count != 5)
-                throw new InvalidOperationException("脱机模拟返回的数据缺少自动优化字段。");
-        }
-
         private async Task EvaluateProbeAsync(StrictSwitchInput input, CancellationToken token)
         {
             var runs = await ReplayStrictSwitchInputAsync(input, token).ConfigureAwait(false);
@@ -794,7 +821,8 @@ namespace PCRCalculatorServer
 
         private async Task<BattleSimulationResponse[]> ReplayStrictSwitchInputAsync(StrictSwitchInput input, CancellationToken token)
         {
-            var reqs = new BattleSimulationRequest[seeds.Length];
+            // Switch verification always runs independently of cached semantic battles.
+            var tasks = new Task<BattleSimulationResponse>[seeds.Length];
             for (int s = 0; s < seeds.Length; s++)
             {
                 var req = template.DeepClone();
@@ -816,39 +844,43 @@ namespace PCRCalculatorServer
                 req.Settings ??= new GuildRandomData();
                 req.Settings.UseFixedRandomSeed = true;
                 req.Settings.RandomSeed = seeds[s];
-                reqs[s] = req;
+                tasks[s] = SimulateOneAsync(req, token);
             }
-            var runs = await SimulateLimitedAsync(reqs, token).ConfigureAwait(false);
+            var runs = await Task.WhenAll(tasks).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            foreach (var r in runs)
-                if (r == null || !r.Success) throw new InvalidOperationException(r?.Message ?? "脱机模拟未返回结果。");
             return runs;
         }
 
-        private async Task<BattleSimulationResponse[]> SimulateLimitedAsync(BattleSimulationRequest[] reqs, CancellationToken token)
+        private Task<BattleSimulationResponse> SimulateSemanticAsync(string key,
+            List<List<int>> full, int? seed, CancellationToken token)
         {
-            var results = new BattleSimulationResponse[reqs.Length];
-            var tasks = new Task[reqs.Length];
-            for (int i = 0; i < reqs.Length; i++)
+            // Build the deep copy only for the owner of a missing sample.
+            Task<BattleSimulationResponse> Simulate() =>
+                SimulateOneAsync(BuildSemanRequest(full, seed), token);
+
+            return seedCache != null && seed.HasValue
+                ? seedCache.GetAsync(key, seed.Value, Simulate, token)
+                : Simulate();
+        }
+
+        private async Task<BattleSimulationResponse> SimulateOneAsync(BattleSimulationRequest request, CancellationToken token)
+        {
+            await simGate.WaitAsync(token).ConfigureAwait(false);
+            try
             {
-                int idx = i;
-                var req = reqs[idx];
-                tasks[idx] = Task.Run(async () =>
-                {
-                    await simGate.WaitAsync(token).ConfigureAwait(false);
-                    try
-                    {
-                        Interlocked.Increment(ref totalSimulations);
-                        results[idx] = await ApiController.SimulateSingleAsync(req, token).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        simGate.Release();
-                    }
-                }, token);
+                token.ThrowIfCancellationRequested();
+                Interlocked.Increment(ref totalSimulations);
+                var run = await ApiController.SimulateSingleAsync(request, token).ConfigureAwait(false);
+                if (run == null || !run.Success)
+                    throw new InvalidOperationException(run?.Message ?? "脱机模拟未返回结果。");
+                if (request.IsSemanMode && (!run.OptimizationFitness.HasValue || run.SemanUBNum?.Count != 5))
+                    throw new InvalidOperationException("脱机模拟返回的数据缺少自动优化字段。");
+                return run;
             }
-            await Task.WhenAll(tasks).ConfigureAwait(false);
-            return results;
+            finally
+            {
+                simGate.Release();
+            }
         }
 
         private void RecordEvaluationLocked(List<List<int>> suffix, List<List<int>> full, double? fitness,
@@ -885,15 +917,19 @@ namespace PCRCalculatorServer
                 FamilyKey = BuildFamilyKey(counts, skillCounts),
             };
 
-            int dupIndex = population.FindIndex(p => p.Fingerprint == ind.Fingerprint);
-            if (dupIndex >= 0)
+            if (populationSlots.TryGetValue(ind.Fingerprint, out int dupIndex))
             {
                 if (ind.SortScore > population[dupIndex].SortScore)
+                {
                     population[dupIndex] = ind;
+                    populationViewDirty = true;
+                }
             }
             else if (population.Count < popCap)
             {
+                populationSlots.Add(ind.Fingerprint, population.Count);
                 population.Add(ind);
+                populationViewDirty = true;
             }
             else
             {
@@ -908,7 +944,12 @@ namespace PCRCalculatorServer
                     }
                 }
                 if (ind.SortScore >= worstScore)
+                {
+                    populationSlots.Remove(population[worstIdx].Fingerprint);
+                    populationSlots.Add(ind.Fingerprint, worstIdx);
                     population[worstIdx] = ind;
+                    populationViewDirty = true;
+                }
             }
 
             if (realFitness.HasValue && realFitness.Value > bestScore)
@@ -970,6 +1011,10 @@ namespace PCRCalculatorServer
 
             population.Clear();
             population.AddRange(kept);
+            populationSlots.Clear();
+            for (int i = 0; i < population.Count; i++)
+                populationSlots.Add(population[i].Fingerprint, i);
+            populationViewDirty = true;
 
             // Inject fresh strict-switch-friendly candidates strictly within user AllowedValues.
             int injectBudget = Math.Min(genStep, Math.Max(8, popCap / 5));
@@ -1041,13 +1086,31 @@ namespace PCRCalculatorServer
             foreach (var r in dominated) paretoFront.Remove(r);
         }
 
+        // Both views are consumed only inside stateLock. Preserve parent order and
+        // invalidate on every population edit, including catastrophe replacement.
+        private void RefreshPopulationViewLocked()
+        {
+            if (!populationViewDirty) return;
+            feasibleParents.Clear();
+            stageScores.Clear();
+            foreach (var individual in population)
+            {
+                if (!individual.Fitness.HasValue) continue;
+                feasibleParents.Add(individual);
+                if (seeds.Length > 1) stageScores.Add(individual.Fitness.Value);
+            }
+            stageScores.Sort();
+            populationViewDirty = false;
+        }
+
         private bool ShouldPassStageLocked(double score, double percentile)
         {
             if (population.Count < 10) return true;
-            var scores = population.Where(p => p.Fitness.HasValue).Select(p => p.Fitness.Value).OrderByDescending(x => x).ToList();
-            if (scores.Count < 6) return true;
-            int idx = Math.Min(scores.Count - 1, Math.Max(5, (int)Math.Ceiling(scores.Count * percentile)));
-            return score >= scores[idx];
+            RefreshPopulationViewLocked();
+            int count = stageScores.Count;
+            if (count < 6) return true;
+            int idx = Math.Min(count - 1, Math.Max(5, (int)Math.Ceiling(count * percentile)));
+            return score >= stageScores[count - 1 - idx];
         }
 
         private Individual TournamentSelectLocked(List<Individual> pool)
@@ -1090,8 +1153,8 @@ namespace PCRCalculatorServer
                 if (lowSwitch)
                 {
                     int pivot = rng.Next(0, minLen);
-                    var source = config.StrictSwitches && rng.NextDouble() < 0.75 ? allowedFriendly[lane] : allowed.ToArray();
-                    int val = source[rng.Next(source.Length)];
+                    IReadOnlyList<int> source = config.StrictSwitches && rng.NextDouble() < 0.75 ? allowedFriendly[lane] : allowed;
+                    int val = source[rng.Next(source.Count)];
                     for (int k = pivot; k < minLen; k++)
                         gene[k] = val;
                 }
@@ -1256,21 +1319,27 @@ namespace PCRCalculatorServer
 
         private bool TryGetCachedLocked(string key, List<List<int>> seq, out CachedEval result)
         {
-            if (!useSequenceCache)
-            {
-                result = null;
-                return false;
-            }
-            if (exactCache.TryGetValue(key, out result))
+            if (exactCache.TryGet(key, out result))
                 return true;
             var bucketKey = BucketKey(seq);
             if (prefixBuckets.TryGetValue(bucketKey, out var bucket))
             {
-                for (int i = 0; i < bucket.Count; i++)
+                // A crowded bucket can only turn a hit into a miss. Never relax prefix equality.
+                // A lane without a second effective gene imposes no constraint.
+                // Collisions still require a full comparison.
+                ulong second = 0;
+                for (int lane = 0; lane < 5; lane++)
+                    if (seq[lane].Count > 1)
+                        second |= SecondBits(seq[lane][1], lane);
+                int budget = MaxPrefixChecks;
+                for (var node = bucket.Last; node != null && budget-- > 0; node = node.Previous)
                 {
-                    if (MatchesPrefix(seq, bucket[i].EffectivePrefix))
+                    var candidate = node.Value;
+                    if ((second & candidate.SecondMask) != candidate.SecondValues)
+                        continue;
+                    if (MatchesPrefix(seq, candidate.EffectivePrefix))
                     {
-                        result = bucket[i];
+                        result = candidate;
                         return true;
                     }
                 }
@@ -1281,20 +1350,27 @@ namespace PCRCalculatorServer
 
         private void AddToCacheLocked(string key, CachedEval entry)
         {
-            if (!useSequenceCache) return;
-            if (exactCache.Count >= MaxCacheEntries)
+            if (exactCache == null || !exactCache.TryAdd(key, entry)) return;
+            // Each FIFO element corresponds to the oldest surviving node of its bucket.
+            if (prefixOrder.Count >= PrefixCapacity)
             {
-                exactCache.Clear();
-                prefixBuckets.Clear();
+                var oldest = prefixOrder.Dequeue();
+                var previous = prefixBuckets[oldest];
+                previous.RemoveFirst();
+                if (previous.Count == 0) prefixBuckets.Remove(oldest);
             }
-            exactCache[key] = entry;
             var bk = BucketKey(entry.EffectivePrefix);
             if (!prefixBuckets.TryGetValue(bk, out var bucket))
+                prefixBuckets.Add(bk, bucket = new());
+            for (int lane = 0; lane < 5; lane++)
             {
-                bucket = new List<CachedEval>();
-                prefixBuckets[bk] = bucket;
+                var row = entry.EffectivePrefix[lane];
+                if (row.Length < 2) continue;
+                entry.SecondMask |= SecondBits(-1, lane);
+                entry.SecondValues |= SecondBits(row[1], lane);
             }
-            bucket.Add(entry);
+            bucket.AddLast(entry);
+            prefixOrder.Enqueue(bk);
         }
 
         // Effective causal prefix length is counts[i] + 1 (includes the blocking gene at index counts[i]);
@@ -1313,6 +1389,9 @@ namespace PCRCalculatorServer
             }
             return prefix;
         }
+
+        // Five 12-bit rejection filters fit into one word. They are not equality keys.
+        private static ulong SecondBits(int gene, int lane) => (ulong)(gene & 0xfff) << (12 * lane);
 
         private static bool MatchesPrefix(List<List<int>> seq, int[][] prefix)
         {
@@ -1345,15 +1424,15 @@ namespace PCRCalculatorServer
             return sb.ToString();
         }
 
-        private static string BucketKey(List<List<int>> seq)
+        private static (int, int, int, int, int) BucketKey(List<List<int>> seq)
         {
-            return $"{(seq[0].Count > 0 ? seq[0][0] : 0)}|{(seq[1].Count > 0 ? seq[1][0] : 0)}|{(seq[2].Count > 0 ? seq[2][0] : 0)}|{(seq[3].Count > 0 ? seq[3][0] : 0)}|{(seq[4].Count > 0 ? seq[4][0] : 0)}";
+            return (seq[0].Count > 0 ? seq[0][0] : 0, seq[1].Count > 0 ? seq[1][0] : 0,
+                seq[2].Count > 0 ? seq[2][0] : 0, seq[3].Count > 0 ? seq[3][0] : 0,
+                seq[4].Count > 0 ? seq[4][0] : 0);
         }
 
-        private static string BucketKey(int[][] prefix)
-        {
-            return $"{(prefix[0].Length > 0 ? prefix[0][0] : 0)}|{(prefix[1].Length > 0 ? prefix[1][0] : 0)}|{(prefix[2].Length > 0 ? prefix[2][0] : 0)}|{(prefix[3].Length > 0 ? prefix[3][0] : 0)}|{(prefix[4].Length > 0 ? prefix[4][0] : 0)}";
-        }
+        private static (int, int, int, int, int) BucketKey(int[][] prefix) =>
+            (prefix[0][0], prefix[1][0], prefix[2][0], prefix[3][0], prefix[4][0]);
 
         private static string BuildFingerprint(List<List<int>> seq, List<int> counts)
         {
@@ -1454,7 +1533,7 @@ namespace PCRCalculatorServer
 
         internal void Observe(List<List<int>> seq, double? fitness, List<int> ubCounts, bool hasFeasibility)
         {
-            var effLens = new int[5];
+            Span<int> effLens = stackalloc int[5];
             for (int lane = 0; lane < 5; lane++)
             {
                 int ub = ubCounts != null && lane < ubCounts.Count ? Math.Min(MaxCausalLen, Math.Max(0, ubCounts[lane])) : 0;
@@ -1462,8 +1541,12 @@ namespace PCRCalculatorServer
                 effLens[lane] = Math.Min(MaxCausalLen, ub + 1);
             }
 
-            var feat = Extract(seq, effLens);
-            var nz = CollectNonZero(feat, out int nzCount);
+            Span<double> feat = stackalloc double[Dim];
+            Extract(seq, effLens, feat);
+            Span<int> nz = stackalloc int[Dim];
+            int nzCount = 0;
+            for (int i = 0; i < Dim; i++)
+                if (feat[i] != 0.0) nz[nzCount++] = i;
 
             bool isFeasible = fitness.HasValue && fitness.Value > 0.0;
             double feas = isFeasible ? 1.0 : 0.0;
@@ -1538,33 +1621,56 @@ namespace PCRCalculatorServer
             }
         }
 
-        internal Prediction Predict(List<List<int>> seq, bool hasFeasibility)
+        internal Predictor CapturePredictor() => new(this);
+
+        // Refit replaces both factors and coefficient vectors instead of mutating them.
+        // Capture only those immutable references and the five current effective lengths.
+        internal readonly struct Predictor
         {
-            var effLens = new int[5];
-            for (int lane = 0; lane < 5; lane++)
+            private readonly double[,] cholAll, cholDmg;
+            private readonly double[] wFeas, wDmg;
+            private readonly double meanFeas, meanLogDmg;
+            private readonly int[] effLens;
+
+            internal Predictor(ServerSurrogateModel model)
             {
-                int avgUb = sampleCount > 0 ? (int)Math.Round((double)sumObservedUb[lane] / sampleCount) : 2;
-                effLens[lane] = Math.Min(MaxCausalLen, Math.Max(1, avgUb + 1));
+                cholAll = model.cholAll;
+                cholDmg = model.cholDmg;
+                wFeas = model.wFeas;
+                wDmg = model.wDmg;
+                meanFeas = model.meanFeas;
+                meanLogDmg = model.meanLogDmg;
+                effLens = new int[5];
+                for (int lane = 0; lane < 5; lane++)
+                {
+                    int avgUb = model.sampleCount > 0
+                        ? (int)Math.Round((double)model.sumObservedUb[lane] / model.sampleCount) : 2;
+                    effLens[lane] = Math.Min(MaxCausalLen, Math.Max(1, avgUb + 1));
+                }
             }
 
-            var feat = Extract(seq, effLens);
-            double feas = 1.0;
-            if (hasFeasibility && wFeas != null)
-                feas = Math.Max(0.0, Math.Min(1.0, meanFeas + Dot(feat, wFeas)));
+            internal Prediction Predict(List<List<int>> seq, bool hasFeasibility)
+            {
+                Span<double> feat = stackalloc double[Dim];
+                Extract(seq, effLens, feat);
+                double feas = 1.0;
+                if (hasFeasibility && wFeas != null)
+                    feas = Math.Max(0.0, Math.Min(1.0, meanFeas + Dot(feat, wFeas)));
 
-            bool hasDmg = wDmg != null && cholDmg != null;
-            double dmg = hasDmg ? meanLogDmg + Dot(feat, wDmg) : 0.0;
-            double uncAll = cholAll != null ? ComputeUncertainty(cholAll, feat) : 1.0;
-            double uncDmg = hasDmg ? ComputeUncertainty(cholDmg, feat) : uncAll;
-            return new Prediction(feas, dmg, uncAll, uncDmg, hasDmg);
+                bool hasDmg = wDmg != null && cholDmg != null;
+                double dmg = hasDmg ? meanLogDmg + Dot(feat, wDmg) : 0.0;
+                double uncAll = cholAll != null ? ComputeUncertainty(cholAll, feat) : 1.0;
+                double uncDmg = hasDmg ? ComputeUncertainty(cholDmg, feat) : uncAll;
+                return new Prediction(feas, dmg, uncAll, uncDmg, hasDmg);
+            }
         }
 
-        private static double[] Extract(List<List<int>> seq, int[] effLens)
+        private static void Extract(List<List<int>> seq, ReadOnlySpan<int> effLens, Span<double> feat)
         {
-            var feat = new double[Dim];
+            feat.Clear();
             feat[0] = 1.0;
 
-            var mechs = new int[5][];
+            Span<int> mechs = stackalloc int[5 * MaxCausalLen];
             int maxLen = 0;
             int totalEffLen = 0;
             int totalAuto = 0;
@@ -1577,7 +1683,8 @@ namespace PCRCalculatorServer
             int totalEarlyCount = 0;
             int totalLateRush = 0;
             int totalLateCount = 0;
-            var stageMech = new int[5, 4];
+            Span<int> stageMech = stackalloc int[5 * 4];
+            stageMech.Clear();
 
             for (int lane = 0; lane < 5; lane++)
             {
@@ -1585,8 +1692,7 @@ namespace PCRCalculatorServer
                 int len = Math.Max(1, effLens[lane]);
                 if (len > maxLen) maxLen = len;
                 totalEffLen += len;
-                var laneMechs = new int[len];
-                mechs[lane] = laneMechs;
+                var laneMechs = mechs.Slice(lane * MaxCausalLen, len);
 
                 int laneRush = 0, laneAuto = 0, laneUb = 0, laneSkill = 0, laneRisky = 0, laneSwitches = 0, laneEarlyPres = 0;
                 int prevGene = 0;
@@ -1632,7 +1738,7 @@ namespace PCRCalculatorServer
 
                     int stage = Math.Min(3, pos / 3);
                     if (mech != MechRush)
-                        stageMech[lane, stage] = mech;
+                        stageMech[lane * 4 + stage] = mech;
 
                     // Single-gene exact & mechanism features.
                     AddSignedHash(feat, Hash3(1, lane, pos, gene), 0.70);
@@ -1679,13 +1785,13 @@ namespace PCRCalculatorServer
             {
                 for (int a = 0; a < 5; a++)
                 {
-                    if (pos >= mechs[a].Length) continue;
-                    int ma = mechs[a][pos];
+                    if (pos >= effLens[a]) continue;
+                    int ma = mechs[a * MaxCausalLen + pos];
                     if (ma != MechAuto) continue;
                     for (int b = a + 1; b < 5; b++)
                     {
-                        if (pos >= mechs[b].Length) continue;
-                        int mb = mechs[b][pos];
+                        if (pos >= effLens[b]) continue;
+                        int mb = mechs[b * MaxCausalLen + pos];
                         if (mb == MechAuto)
                         {
                             autoConflictPairs++;
@@ -1705,10 +1811,10 @@ namespace PCRCalculatorServer
             {
                 for (int a = 0; a < 5; a++)
                 {
-                    int ma = stageMech[a, stage];
+                    int ma = stageMech[a * 4 + stage];
                     for (int b = a + 1; b < 5; b++)
                     {
-                        int mb = stageMech[b, stage];
+                        int mb = stageMech[b * 4 + stage];
                         if (ma != MechRush || mb != MechRush)
                             AddSignedHash(feat, Hash5(7, stage, a, ma, b, mb), 0.30);
                     }
@@ -1740,7 +1846,6 @@ namespace PCRCalculatorServer
                     feat[i] *= invNorm;
             }
 
-            return feat;
         }
 
         private static int ClassifyGene(int lane, int gene, out int waitUnit)
@@ -1764,7 +1869,7 @@ namespace PCRCalculatorServer
             return MechRiskyDelay;
         }
 
-        private static void AddSignedHash(double[] feat, int hash, double weight)
+        private static void AddSignedHash(Span<double> feat, int hash, double weight)
         {
             int idx = HashOffset + ((hash & 0x7fffffff) % HashDim);
             double sign = (hash & 1) == 0 ? 1.0 : -1.0;
@@ -1803,19 +1908,7 @@ namespace PCRCalculatorServer
             }
         }
 
-        private static int[] CollectNonZero(double[] feat, out int count)
-        {
-            var nz = new int[Dim];
-            int c = 0;
-            for (int i = 0; i < Dim; i++)
-            {
-                if (feat[i] != 0.0) nz[c++] = i;
-            }
-            count = c;
-            return nz;
-        }
-
-        private static double Dot(double[] a, double[] b)
+        private static double Dot(ReadOnlySpan<double> a, double[] b)
         {
             double sum = 0.0;
             for (int i = 0; i < Dim; i++)
@@ -1866,9 +1959,9 @@ namespace PCRCalculatorServer
         }
 
         // Computes LinUCB uncertainty sqrt(x^T A^-1 x) = ||L^-1 x||_2 via forward substitution.
-        private static double ComputeUncertainty(double[,] l, double[] feat)
+        private static double ComputeUncertainty(double[,] l, ReadOnlySpan<double> feat)
         {
-            var v = new double[Dim];
+            Span<double> v = stackalloc double[Dim];
             double normSq = 0.0;
             for (int i = 0; i < Dim; i++)
             {
